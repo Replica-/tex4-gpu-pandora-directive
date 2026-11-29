@@ -47,7 +47,10 @@ included in this repository.
 
 ## Running
 
-**Packaged:** build it (below), then run `dist\Pandora\Pandora.exe`. The first start
+**Packaged:** download `Pandora-windows-x64.zip` from the
+[Releases](https://github.com/Replica-/tex4-gpu-pandora-directive/releases) page (or build
+it, below), unzip it anywhere and run `Pandora\Pandora.exe`. No Python needed; keep the
+whole folder together (the EXE needs its `_internal` folder). The first start
 finds the game or asks for its folder (the one with `TEX4.EXE`, for Steam
 `...\steamapps\common\Tex Murphy 4\TEX4`); the choice is saved in `run\settings.json`.
 Arguments are passed to `run.py`, e.g. `Pandora.exe --gpu 4 --gpu-only` or
@@ -121,7 +124,12 @@ It uses `python` from PATH; set `PYTHON` to use another interpreter.
 
 Headless self-test: `selftest.cmd` (boot, room route, click and walk, sound, determinism).
 
-## Legal
+## License
+
+Source-available under the [PolyForm Noncommercial License 1.0.0](LICENSE.md): free to
+use, change and share for any noncommercial purpose (personal use, hobby projects,
+research, education, charities and similar). Commercial use is not permitted.
+Copies you share must include the license and its `Required Notice:` line.
 
 This project contains no part of the game. *The Pandora Directive* is © Access Software;
 buy it (e.g. on Steam) to play.
