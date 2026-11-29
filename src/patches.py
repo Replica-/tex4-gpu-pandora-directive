@@ -20,7 +20,60 @@ PATCHES = {
         "edits": [(1, 0x6E253, bytes.fromhex("8bd3d1fa03d3d1fa03d3"),
                    bytes.fromhex("8bd3c1fa02f7da03d390"))],
     },
+    # Animated things in the 3D world (characters such as Milo are short RLE videos
+    # decoded into a texture; others are scripted texture swaps) are objects in a list at
+    # 0x2D28FC. The display update (obj1+0x5A6A8) calls each one's step routine
+    # ([obj+0x18]) once per drawn frame; a step shows the next frame only when the
+    # object's delay [obj+0x24] has been counted down to 0 by a 40 Hz timer routine
+    # (obj1+0x6325C). Most animations use delay 1, so on the PCs of the time the 3D frame
+    # rate (10-15 fps) was what paced them; drawing 30-60 frames a second played them two
+    # to four times too fast. Trap that call and let each animation step at most
+    # ANIM_FPS times a second of game time.
+    "animpace": {
+        "desc": "3D world animations step at most 12 times a second (frame-rate independent)",
+        "edits": [(1, 0x5A757, bytes.fromhex("ff5618"), bytes.fromhex("cde690"))],
+        "install": lambda m, log: AnimPace(m),
+    },
 }
+
+ANIM_FPS = 12.0
+
+
+class AnimPace:
+    """INT E6 handler at the display update's `call [esi+0x18]` (obj1+0x5A757)."""
+    VEC = 0xE6
+    # obj1 offsets of the step routines that wait for [obj+0x24] (all begin with
+    # cmp dword ptr [esi+0x24], 0): RLE video player, and the scripted texture animators
+    STEPS = (0x65D20, 0x657E7, 0x65888, 0x6592E, 0x659BC)
+
+    def __init__(self, m):
+        obj1 = m.obj_load[1]
+        self.steps = {obj1 + s for s in self.STEPS}
+        self.ret = obj1 + 0x5A75A
+        self.interval = 1.0 / ANIM_FPS
+        self.next_ok = {}            # object address -> game time its next step may show
+        self.held = 0
+        m.int_handlers[self.VEC] = self.on_call
+
+    def on_call(self, m):
+        from unicorn import x86_const as X
+        mu = m.mu
+        esi = mu.reg_read(X.UC_X86_REG_ESI)
+        target = m.r32(esi + 0x18)
+        if target in self.steps and m.r32(esi + 0x24) == 0:
+            now = m.clock()
+            due = self.next_ok.get(esi)
+            if due is not None and now < due and due - now <= self.interval:
+                self.held += 1
+                mu.reg_write(X.UC_X86_REG_EIP, self.ret)    # not yet: as if still waiting
+                return
+            # keep the average rate exact when frames arrive at an uneven pace
+            self.next_ok[esi] = now + self.interval if due is None or now - due > self.interval \
+                else due + self.interval
+        esp = (mu.reg_read(X.UC_X86_REG_ESP) - 4) & 0xFFFFFFFF
+        m.w32(esp, self.ret)
+        mu.reg_write(X.UC_X86_REG_ESP, esp)
+        mu.reg_write(X.UC_X86_REG_EIP, target)
 
 
 def apply(m, names, log=print):
@@ -38,4 +91,6 @@ def apply(m, names, log=print):
             m.write(addr, new)
             # Unicorn keeps compiled blocks; drop any that cover the patched bytes
             m.mu.ctl_remove_cache(addr & ~0xFFF, (addr + len(new) + 0xFFF) & ~0xFFF)
+        if "install" in p:
+            p["install"](m, log)
         log(f"[patch] {name}: {p['desc']}")
