@@ -28,6 +28,11 @@ included in this repository.
 - **Widescreen 16:9.** The 3D view is rendered wider (Hor+, wider field of view), and the
   panel, verb bar and message box are laid out around it. Objects in the side strips can
   be clicked. Full-screen menus (travel map, configuration, credits) are shown whole.
+- **Display options in the game's own menu.** Auxiliary Panel → Config → Preferences has a
+  DISPLAY panel where the game's window-size and rendering-quality options were (those are
+  fixed so the 3D view stays in the frame): resolution 2×/3×/4×, filtered or sharp
+  textures, smooth or sharp scaling, widescreen on/off. They are saved in
+  `run\settings.json`; widescreen takes effect at the next start.
 - **Window drawn on the GPU.** The frame is composed, scaled and letterboxed in a shader.
   F5 switches smooth or sharp scaling; Alt+Enter toggles fullscreen.
 - **Sound and music.** Sound Blaster 16 digital audio and General MIDI music through the

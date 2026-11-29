@@ -159,7 +159,7 @@ def main():
     ap.add_argument("--gpu-only", nargs="?", const="on", default=None, choices=["on", "off"],
                     help="with --gpu: skip the game's own polygon fillers (faster; default on in the window); "
                          "--gpu-only off keeps them running")
-    ap.add_argument("--gpu-filter", choices=["on", "off"], default="on",
+    ap.add_argument("--gpu-filter", choices=["on", "off"], default=None,
                     help="with --gpu: mipmapped, filtered textures (no shimmer while moving; default on); "
                          "off = nearest texels like the game")
     ap.add_argument("--capture-every", type=int, default=4, metavar="K", help="with --capture-draws: every Kth frame")
@@ -223,8 +223,10 @@ def main():
             args.native = player.meta.get("native", "off")    # must match the recording
             if args.widescreen is None:
                 args.widescreen = player.meta.get("widescreen", "off")
+    # the choices made on the configuration screen (window options, run/settings.json)
+    saved = gamepath.load_settings(RUN_DIR) if not (player and not args.fast_replay) else {}
     if args.widescreen is None:
-        args.widescreen = "on"
+        args.widescreen = "on" if saved.get("widescreen", True) else "off"
     scale_asked = args.render_scale is not None and args.render_scale > 1
     if args.render_scale is None:
         args.render_scale = player.meta.get("render_scale", 1) if (player and not args.fast_replay) else 1
@@ -233,7 +235,10 @@ def main():
     if args.gpu is None:
         # GPU renderer by default in the window, unless the game's own renderer was asked
         # to scale; replays use what their recording used
-        args.gpu = player.meta.get("gpu", 0) if exact_replay else (2 if interactive and not scale_asked else 0)
+        args.gpu = player.meta.get("gpu", 0) if exact_replay else (
+            int(saved.get("gpu_scale", 2)) if interactive and not scale_asked else 0)
+    if args.gpu_filter is None:
+        args.gpu_filter = "on" if saved.get("gpu_filter", True) else "off"
     if args.gpu_only is None:
         args.gpu_only = bool(player.meta.get("gpu_only")) if exact_replay else interactive
     else:
@@ -477,7 +482,9 @@ def main():
     win = None
     if args.window:
         from window import GameWindow
+        os.environ.setdefault("PANDORA_RUN", RUN_DIR)       # the window saves its options there
         win = GameWindow(m, scale=args.scale)
+        win.smooth_filter = bool(saved.get("smooth", True))
         m.window = win
         if recorder:
             win.set_status("RECORDING")

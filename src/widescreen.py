@@ -261,7 +261,7 @@ class Widescreen:
     force_view = False
     prefs_shown = False
     PREFS_CRC = 0x22DEC394             # "MOVEMENT MODE / Window Size" title rows (indices)
-    PREFS_BLANK = (302, 170, 627, 355)  # x0, y0, x1, y1: window size + rendering quality
+    PREFS_BLANK = (302, 170, 566, 355)  # x0, y0, x1, y1: window size + rendering quality
 
     def _enforce_view(self):
         m = self.m
@@ -270,14 +270,21 @@ class Widescreen:
         if m.r8(self.RENDERING) != 2:
             m.w8(self.RENDERING, 2)
 
+    VIDEO_CRC = 0xBBBE9556             # the VIDEO tab's "VIDEO SPEED" title rows (indices)
+    VIDEO_BLANK = (40, 143, 202, 407)  # its video card speed test (meaningless here)
+    video_tab_shown = False
+
     def _hide_prefs(self, screen):
-        """The configuration screen's Preferences tab: blank the window size and rendering
-        quality options (they are forced). Returns the screen to compose."""
+        """The configuration screen: on the Preferences tab blank the window size and
+        rendering quality options (they are forced; the window draws our own options there),
+        on the VIDEO tab the video card speed test. Returns the screen to compose."""
         import zlib
         self.prefs_shown = zlib.crc32(np.ascontiguousarray(screen[172:196, 340:590]).tobytes()) == self.PREFS_CRC
-        if not self.prefs_shown:
+        self.video_tab_shown = (not self.prefs_shown and
+                                zlib.crc32(np.ascontiguousarray(screen[145:160, 75:165]).tobytes()) == self.VIDEO_CRC)
+        if not (self.prefs_shown or self.video_tab_shown):
             return screen
-        x0, y0, x1, y1 = self.PREFS_BLANK
+        x0, y0, x1, y1 = self.PREFS_BLANK if self.prefs_shown else self.VIDEO_BLANK
         screen = screen.copy()
         screen[y0:y1, x0:x1] = np.bincount(screen[y0:y1, x0:x1].ravel()).argmax()
         return screen
@@ -475,6 +482,34 @@ class Widescreen:
         c[365:480, 360 + e:640 + e] = V[365:480, 360:640]
         return c
 
+    def pane_reference(self, c):
+        """What the 3D pane of canvas c is compared with to find the game's overlays (pixels
+        that differ are shown from the game's screen, on top of the full-resolution frame).
+        Normally the game's own 1x frame. With the GPU drawing everything (the game's fillers
+        off) that frame is blank, so anything the game leaves in video memory would count:
+        the cursor, but also stale patches its cursor code puts back (a piece of a menu
+        screen saved under the cursor, restored after returning to the room). Then only a
+        box around the cursor is taken from the game's screen."""
+        f = self.frame
+        g = self.gpu
+        if g is None or not getattr(g.cap, "skip_soft", False):
+            return f
+        w, h, x, y = self.geom
+        px = 12 if self.geom == PANEL else x
+        region = c[y:y + h, px:px + w + EXTRA]
+        ref = region.copy()                          # equal everywhere: no overlay ...
+        if self.cursor_canvas is not None:
+            cx, cy = self.cursor_canvas
+        else:
+            cx, cy = self.game_to_canvas(self.m.r16(CUR_X), self.m.r16(CUR_Y))
+        lx, ly = cx - px, cy - y
+        lo, hi = SPRITE
+        x0, x1 = max(0, lx + lo), min(ref.shape[1], lx + hi)
+        y0, y1 = max(0, ly + lo), min(ref.shape[0], ly + hi)
+        if x0 < x1 and y0 < y1:
+            ref[y0:y1, x0:x1] = f[y0:y1, x0:x1]       # ... except around the cursor
+        return ref
+
     def hi_pane(self, c):
         """For a composed base canvas c: (pane x, y, w, h in canvas px, overlay mask) when the
         full-resolution frame can be shown in the pane, else None."""
@@ -488,9 +523,10 @@ class Widescreen:
         pw = w + EXTRA
         if f.shape != (h, pw) or big.shape[:2] != (h * S, pw * S):    # indices or RGB
             return None
-        over = c[y:y + h, px:px + pw] != f
-        if over.mean() > 0.4:
+        region = c[y:y + h, px:px + pw]
+        if (region != f).mean() > 0.4:           # a video or close-up fills the view
             return None
+        over = region != self.pane_reference(c)
         return px, y, pw, h, over
 
     def compose_hi(self, screen):

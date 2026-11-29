@@ -159,7 +159,8 @@ class GameWindow:
     def _button(self, bit, down):
         mouse = self.m.mouse
         if down and self.ws is not None and self.ws.force_view and self.ws.in_prefs_blank(*self._cursor_game_pos()):
-            return                          # a click on the hidden (forced) view options
+            self._option_click(*self._cursor_game_pos())   # our options replace the forced ones
+            return
         if down:
             mouse["buttons"] |= bit
             mouse["presses"][{1: 0, 2: 1, 4: 2}[bit]] += 1
@@ -505,7 +506,7 @@ class GameWindow:
         surf.set_palette(self._pal)
         if self.rs > 1 and self.cw != 640 and v.vesa_mode is not None:
             surf = self._hi_canvas(surf, canvas)
-        if self.story_on and v.vesa_mode is not None:
+        if self._overlay_wanted(v):
             surf = surf.convert()
             self._draw_story(surf)
         r = self._view_rect(w, h)
@@ -516,20 +517,140 @@ class GameWindow:
             self.screen.blit(pygame.transform.scale(surf, r.size), r.topleft)
         pygame.display.flip()
 
+    # ------------------------------------------------------------ our options (config screen)
+    # Drawn in the Preferences tab's grey area (the game's window size / rendering quality
+    # options are forced and blanked there), clicked like the game's own buttons, saved in
+    # run/settings.json. Resolution, textures and scaling apply at once; widescreen at the
+    # next start (it decides the window and the renderer setup).
+    OPTIONS = (("gpu_scale", "Resolution", ((2, "2x"), (3, "3x"), (4, "4x"))),
+               ("gpu_filter", "Textures", ((True, "Filtered"), (False, "Sharp"))),
+               ("smooth", "Scaling", ((True, "Smooth"), (False, "Sharp"))),
+               ("widescreen", "Widescreen", ((True, "On"), (False, "Off"))))
+
+    def _settings_dir(self):
+        return os.environ.get("PANDORA_RUN") or os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "run")
+
+    def _option_value(self, key):
+        g = getattr(self.ws, "gpu", None) if self.ws is not None else None
+        if key == "gpu_scale":
+            return g.S if g is not None else None
+        if key == "gpu_filter":
+            return g.r.filtered if g is not None else None
+        if key == "smooth":
+            return self.smooth_filter
+        if key == "widescreen":
+            import gamepath
+            return gamepath.load_settings(self._settings_dir()).get(
+                "widescreen", bool(self.ws is not None and self.ws.enabled))
+        return None
+
+    def _option_rects(self):
+        """[(key, value, label, (x0, y0, x1, y1) in game screen pixels)] for the buttons."""
+        out = []
+        for i, (key, _title, choices) in enumerate(self.OPTIONS):
+            y = 204 + 34 * i
+            for j, (val, lab) in enumerate(choices):
+                x = 392 + 58 * j
+                out.append((key, val, lab, (x, y, x + 52, y + 22)))
+        return out
+
+    def _options_key(self):
+        if self.ws is None or not (self.ws.prefs_shown or self.ws.video_tab_shown):
+            return None
+        return (self.ws.prefs_shown, self.ws.video_tab_shown,
+                tuple(self._option_value(k) for k, _, _ in self.OPTIONS),
+                self.ws.enabled, getattr(self, "_options_note", ""))
+
+    def _overlay_wanted(self, v):
+        if v.vesa_mode is None:
+            return False
+        return self.story_on or self._options_key() is not None
+
+    def _option_click(self, gx, gy):
+        import gamepath
+        from widescreen import REDRAW
+        for key, val, _lab, (x0, y0, x1, y1) in self._option_rects():
+            if not (x0 <= gx < x1 and y0 <= gy < y1):
+                continue
+            g = getattr(self.ws, "gpu", None)
+            if key in ("gpu_scale", "gpu_filter") and g is None:
+                self._options_note = "The GPU renderer is off (started with --gpu 0)."
+                return
+            if key == "gpu_scale":
+                g.S = val
+                self.ws.big = None                 # until the next frame at the new scale
+            elif key == "gpu_filter":
+                g.r.filtered = val
+            elif key == "smooth":
+                self.smooth_filter = val
+            elif key == "widescreen":
+                self._options_note = ("Widescreen changes at the next start."
+                                      if val != self.ws.enabled else "")
+            st = gamepath.load_settings(self._settings_dir())
+            st[key] = val
+            gamepath.save_settings(self._settings_dir(), st)
+            if key in ("gpu_scale", "gpu_filter"):
+                g.last_render = 0.0
+                self.m.w8(REDRAW, self.m.r8(REDRAW) | 8)     # the game draws its view again
+            self._last_key = None
+            return
+
+    def _draw_options(self, surf, k):
+        """Our options in the Preferences grey area, or a note on the VIDEO tab."""
+        ws = self.ws
+        to_canvas = lambda gx, gy: ws.game_to_canvas(gx, gy)
+        if getattr(self, "_opt_font_k", None) != k:
+            self._opt_title = pygame.font.SysFont("arial", 11 * k, bold=True)
+            self._opt_font = pygame.font.SysFont("arial", 10 * k, bold=True)
+            self._opt_font_k = k
+        ft, fo = self._opt_title, self._opt_font
+        grey, light, hi = (150, 150, 150), (210, 210, 210), (250, 215, 90)
+        if ws.video_tab_shown:
+            cx, cy = to_canvas(121, 250)
+            for i, t in enumerate(("Resolution, textures,", "scaling and widescreen:", "PREFERENCES tab")):
+                img = fo.render(t, True, light if i < 2 else hi)
+                surf.blit(img, (cx * k - img.get_width() // 2, (cy + 16 * i) * k))
+            return
+        cx, cy = to_canvas(434, 176)
+        img = ft.render("DISPLAY (this wrapper)", True, light)
+        surf.blit(img, (cx * k - img.get_width() // 2, cy * k))
+        for i, (key, title, _choices) in enumerate(self.OPTIONS):
+            tx, ty = to_canvas(312, 208 + 34 * i)
+            surf.blit(fo.render(title + ":", True, light), (tx * k, ty * k))
+        for key, val, lab, (x0, y0, x1, y1) in self._option_rects():
+            sel = self._option_value(key) == val
+            (cx0, cy0), (cx1, cy1) = to_canvas(x0, y0), to_canvas(x1, y1)
+            box = pygame.Rect(cx0 * k, cy0 * k, (cx1 - cx0) * k, (cy1 - cy0) * k)
+            bg = pygame.Surface(box.size, pygame.SRCALPHA)
+            bg.fill((60, 60, 60, 230) if sel else (25, 25, 25, 200))
+            surf.blit(bg, box.topleft)
+            pygame.draw.rect(surf, hi if sel else grey, box, max(1, k))
+            img = fo.render(lab, True, hi if sel else grey)
+            surf.blit(img, (box.centerx - img.get_width() // 2, box.centery - img.get_height() // 2))
+        note = getattr(self, "_options_note", "")
+        if note:
+            nx, ny = to_canvas(312, 340)
+            surf.blit(fo.render(note, True, hi), (nx * k, ny * k))
+
     def _present_gl(self, canvas, v):
+        if self.ws is not None and self.cw != 640:
+            self.rs = self.ws.OS                    # the options can change the GPU scale
         S = self.rs if (self.rs > 1 and self.cw != 640 and v.vesa_mode is not None) else 1
         pane = None
         if S > 1:
             info = self.ws.hi_pane(canvas)
             if info is not None:
                 px, py, pw, ph, _over = info
-                pane = dict(rect=(px, py, pw, ph), frame1x=self.ws.frame, big=self.ws.big, S=S)
+                pane = dict(rect=(px, py, pw, ph), frame1x=self.ws.pane_reference(canvas),
+                            big=self.ws.big, S=S)
         H, W = canvas.shape
         out = (W * S, H * S)
         story = key = None
-        if self.story_on and v.vesa_mode is not None:
-            key = (repr(self.story.state()), repr(self.story.menu()), out, self.cw,
-                   self.ws.layout() if self.ws is not None else None)
+        if self._overlay_wanted(v):
+            key = (repr(self.story.state()) if self.story_on else None,
+                   repr(self.story.menu()) if self.story_on else None, out, self.cw,
+                   self.ws.layout() if self.ws is not None else None, self._options_key())
             if key != getattr(self, "_story_key", None) or getattr(self, "_story_surf", None) is None:
                 surf = pygame.Surface(out, pygame.SRCALPHA)
                 surf.fill((0, 0, 0, 0))
@@ -589,6 +710,10 @@ class GameWindow:
             self._font = pygame.font.SysFont("arial", 12 * k, bold=True)        # dialogue badges
             self._font_small = pygame.font.SysFont("arial", 9 * k, bold=True)   # path tally
             self._font_k = k
+        if self._options_key() is not None:
+            self._draw_options(surf, k)
+        if not self.story_on:
+            return
         f = self._font
         fs = self._font_small
         st = self.story.state()
