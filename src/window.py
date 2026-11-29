@@ -593,8 +593,7 @@ class GameWindow:
         fs = self._font_small
         st = self.story.state()
         lines = [(f"Good guy points: {st['points']}", (120, 230, 120)),
-                 (f"A flag {st['A']}   C flag {st['C']}", (200, 200, 200)),
-                 (f"Path if it ended now: {st['path']}", (255, 210, 90))]
+                 (f"Path A:{st['A']}, C:{st['C']} (Current {st['path']})", (255, 210, 90))]
         wmax = max(fs.size(t)[0] for t, _ in lines)
         lh = 11 * k
         # top right corner of the 3D view (the right column has the game's own text)
@@ -611,15 +610,17 @@ class GameWindow:
         for i, (t, col) in enumerate(lines):
             surf.blit(fs.render(t, True, col), (x0, top + 2 * k + lh * i))
         colors = {"a": (90, 200, 255), "b": (230, 230, 230), "c": (255, 110, 110)}
-        for slot, gx, gy, letters, pts, summary, later in self.story.menu():
+        for slot, gx, gy, letters, pts, summary, later, hint in self.story.menu():
             parts = []
             for ch in letters:
                 if ch in colors:
                     parts.append((ch.upper(), colors[ch]))
-                elif ch == "*":
+                elif ch == "*" and not hint:
                     parts.append(("?", (200, 200, 120)))
             if pts:
                 parts.append((f"+{pts}", (120, 230, 120)))
+            if hint:                            # what the conditional effect depends on
+                parts.append((f"if: {hint}", (200, 200, 120)))
             bf, dy = f, 0                       # badge font (direct effects: the normal one)
             if not parts:
                 bf, dy = fs, 2 * k              # compact: the answer text may run long

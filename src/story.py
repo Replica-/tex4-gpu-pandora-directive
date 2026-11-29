@@ -35,6 +35,17 @@ def option_label(effects, summary):
     return out, pts
 
 
+def condition_hint(option):
+    """For an option whose effect only happens under a condition: what it depends on, from the
+    game's own event label when there is one (e.g. the +2 for offering Nilo his wallet comes
+    with the event "+2 Nilo's wallet returned" -> "Nilo's wallet returned"). "" otherwise."""
+    for e in option.get("effects", []):
+        if e.get("conditions") and e.get("events"):
+            label = e["events"][0]
+            return label.split(" ", 1)[1] if label[:1] == "+" and " " in label else label
+    return ""
+
+
 class Story:
     def __init__(self, m):
         self.m = m
@@ -56,7 +67,7 @@ class Story:
                 for o in cp["options"]:
                     letters, pts = option_label(o.get("effects", []), o.get("summary") or "")
                     later = "" if (letters or pts) else self._later(chunk, o)
-                    opts[o["option"]] = (letters, pts, o.get("summary") or "", later)
+                    opts[o["option"]] = (letters, pts, o.get("summary") or "", later, condition_hint(o))
                 self.menus[key] = opts
             self.complete = d.get("choice_points_total") == len(d.get("choice_points", []))
         except (OSError, ValueError, KeyError):
@@ -67,7 +78,9 @@ class Story:
     @staticmethod
     def _later(chunk, option, limit=60):
         """Effects of the answers further down this option's branch (the menus it leads to,
-        and the menus those lead to): -> "" (none), or path letters / "+N" (best points)."""
+        and the menus those lead to): -> "" (none), or path letters / "+N" (best points).
+        Only effects without conditions count: a conditional one (e.g. the +2 for offering
+        Nilo his wallet, reachable from every answer of his menu) would badge every answer."""
         seen, todo, letters, best = set(), [option], [], 0
         while todo and len(seen) < limit:
             o = todo.pop()
@@ -79,7 +92,8 @@ class Story:
                     continue
                 seen.add(off)
                 for o2 in chunk[off]["options"]:
-                    l2, p2 = option_label(o2.get("effects", []), "")
+                    plain = [e for e in o2.get("effects", []) if not e.get("conditions")]
+                    l2, p2 = option_label(plain, "")
                     letters += [c for c in l2 if c in "abc"]
                     best = max(best, p2)
                     todo.append(o2)
@@ -123,7 +137,7 @@ class Story:
         for slot in range(3):
             if not mask >> slot & 1 or slot + 1 not in opts:
                 continue
-            letters, pts, summary, later = opts[slot + 1]
+            letters, pts, summary, later, hint = opts[slot + 1]
             x, y = m.r16(SLOTS + 11 * slot), m.r16(SLOTS + 11 * slot + 2)
-            out.append((slot, x, y, letters, pts, summary, later))
+            out.append((slot, x, y, letters, pts, summary, later, hint))
         return out

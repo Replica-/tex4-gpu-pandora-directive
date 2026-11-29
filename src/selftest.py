@@ -30,9 +30,23 @@ CLICK = [{"shot": "a_dialog"}, {"dur": 0.25, "motion": [-2, 0]}, {"dur": 0.05, "
          {"shot": "d_walked"}, {"winshot": os.path.join(SHOTS, "st_click_d_walked_win.png")}]
 
 
+# Live checks start from a fixed state (the start of the game, in the bedroom), not from the
+# player's own saves in run/overlay: each gets a fresh copy of run/selftest_overlay.
+START_OVERLAY = os.path.join(RUN, "selftest_overlay")
+
+
 def start(args, tag):
     out = open(os.path.join(PROBES, f"st_{tag}.out"), "w")
     env = dict(os.environ, SDL_VIDEODRIVER="dummy")
+    if "--replay" not in args:
+        import shutil
+        if not os.path.isdir(START_OVERLAY):
+            raise SystemExit(f"missing {START_OVERLAY}: a write overlay at the start of the game "
+                             "(e.g. a copy of run/overlay made before playing)")
+        ov = os.path.join(RUN, f"selftest_overlay_{tag}")
+        shutil.rmtree(ov, ignore_errors=True)
+        shutil.copytree(START_OVERLAY, ov)
+        args = [*args, "--overlay", ov]
     return subprocess.Popen([sys.executable, "run.py", *args], cwd=SRC, stdout=out, stderr=subprocess.STDOUT, env=env)
 
 
