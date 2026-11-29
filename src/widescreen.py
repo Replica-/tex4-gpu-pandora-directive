@@ -486,7 +486,7 @@ class Widescreen:
         w, h, x, y = geom
         px = 12 if geom == PANEL else x
         pw = w + EXTRA
-        if f.shape != (h, pw) or big.shape != (h * S, pw * S):
+        if f.shape != (h, pw) or big.shape[:2] != (h * S, pw * S):    # indices or RGB
             return None
         over = c[y:y + h, px:px + pw] != f
         if over.mean() > 0.4:
@@ -508,7 +508,7 @@ class Widescreen:
         w, h, x, y = geom
         px = 12 if geom == PANEL else x
         pw = w + EXTRA
-        if f.shape != (h, pw) or big.shape != (h * S, pw * S):
+        if f.shape != (h, pw) or big.shape != (h * S, pw * S):    # (an RGB pane does not fit)
             return C
         region = c[y:y + h, px:px + pw]
         over = region != f                       # overlays, or something else in the view

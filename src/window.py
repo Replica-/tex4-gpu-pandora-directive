@@ -554,8 +554,11 @@ class GameWindow:
             return hi
         px, py, pw, ph, over = info
         big = self.ws.big
-        bs = pygame.image.frombuffer(big.tobytes(), (big.shape[1], big.shape[0]), "P")
-        bs.set_palette(self._pal)
+        if big.ndim == 3:                    # the GPU renderer's filtered colour image
+            bs = pygame.image.frombuffer(big.tobytes(), (big.shape[1], big.shape[0]), "RGB")
+        else:
+            bs = pygame.image.frombuffer(big.tobytes(), (big.shape[1], big.shape[0]), "P")
+            bs.set_palette(self._pal)
         hi.blit(bs, (px * S, py * S))
         ys, xs = np.nonzero(over)
         if len(ys):

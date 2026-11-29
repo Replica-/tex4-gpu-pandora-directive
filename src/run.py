@@ -159,6 +159,9 @@ def main():
     ap.add_argument("--gpu-only", nargs="?", const="on", default=None, choices=["on", "off"],
                     help="with --gpu: skip the game's own polygon fillers (faster; default on in the window); "
                          "--gpu-only off keeps them running")
+    ap.add_argument("--gpu-filter", choices=["on", "off"], default="on",
+                    help="with --gpu: mipmapped, filtered textures (no shimmer while moving; default on); "
+                         "off = nearest texels like the game")
     ap.add_argument("--capture-every", type=int, default=4, metavar="K", help="with --capture-draws: every Kth frame")
     ap.add_argument("--capture-draws", type=int, default=0, metavar="N",
                     help="write N frames of the 3D draw list + software frame to run/draws (GPU renderer work)")
@@ -442,7 +445,8 @@ def main():
     if args.gpu:
         import gpu_live
         try:
-            ws.gpu = gpu_live.GpuView(m, log, scale=args.gpu, skip_soft=args.gpu_only)
+            ws.gpu = gpu_live.GpuView(m, log, scale=args.gpu, skip_soft=args.gpu_only,
+                                      filtered=args.gpu_filter == "on")
         except Exception as e:               # no usable OpenGL 3.3: the game's own renderer
             if exact_replay:
                 raise

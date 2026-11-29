@@ -27,7 +27,9 @@ in vec2 uv;
 out vec4 color;
 uniform usampler2D canvas;     // canvas indices (W x H)
 uniform usampler2D frame1x;    // the game's own pane frame (pw x ph), canvas resolution
-uniform usampler2D big;        // full-resolution pane (pw*S x ph*S)
+uniform usampler2D big;        // full-resolution pane (pw*S x ph*S), palette indices
+uniform sampler2D bigc;        // ... or as colour (the GPU renderer's filtered image)
+uniform bool big_rgb;
 uniform sampler2D pal;         // 256 x 1 RGB
 uniform sampler2D story;       // RGBA overlay at output resolution
 uniform bool has_pane;
@@ -39,16 +41,20 @@ void main() {
     vec2 c = vec2(uv.x, 1.0 - uv.y) * csize;          // canvas pixels, y down
     ivec2 ci = ivec2(floor(c));
     uint idx = texelFetch(canvas, ci, 0).r;
+    vec3 rgb = texelFetch(pal, ivec2(int(idx), 0), 0).rgb;
     if (has_pane) {
         ivec2 p = ci - pane.xy;
         if (p.x >= 0 && p.y >= 0 && p.x < pane.z && p.y < pane.w) {
             if (texelFetch(frame1x, p, 0).r == idx) {   // not an overlay: full resolution
                 ivec2 b = ivec2(floor((c - vec2(pane.xy)) * S));
-                idx = texelFetch(big, b, 0).r;
+                if (big_rgb) {
+                    rgb = texelFetch(bigc, b, 0).rgb;
+                } else {
+                    rgb = texelFetch(pal, ivec2(int(texelFetch(big, b, 0).r), 0), 0).rgb;
+                }
             }
         }
     }
-    vec3 rgb = texelFetch(pal, ivec2(int(idx), 0), 0).rgb;
     if (has_story) {
         vec4 s = texture(story, vec2(uv.x, 1.0 - uv.y));
         rgb = mix(rgb, s.rgb, s.a);
@@ -120,17 +126,27 @@ class GLPresenter:
         pr["canvas"].value = 0
         self.tex["pal"].use(3)
         pr["pal"].value = 3
+        big_rgb = False
         if pane is not None:
             f, b = pane["frame1x"], pane["big"]
             self._tex("frame1x", (f.shape[1], f.shape[0]), 1, "u1", np.ascontiguousarray(f).tobytes()).use(1)
-            self._tex("big", (b.shape[1], b.shape[0]), 1, "u1", np.ascontiguousarray(b).tobytes()).use(2)
+            big_rgb = b.ndim == 3
+            if big_rgb:      # colour (the GPU renderer's filtered image)
+                self._tex("bigc", (b.shape[1], b.shape[0]), 3, "f1", np.ascontiguousarray(b).tobytes()).use(5)
+                self.dummy.use(2)
+            else:
+                self._tex("big", (b.shape[1], b.shape[0]), 1, "u1", np.ascontiguousarray(b).tobytes()).use(2)
+                self.dummy_rgba.use(5)
             pr["pane"].value = tuple(int(v) for v in pane["rect"])
             pr["S"].value = float(pane["S"])
         else:
             self.dummy.use(1)
             self.dummy.use(2)
+            self.dummy_rgba.use(5)
         pr["frame1x"].value = 1
         pr["big"].value = 2
+        pr["bigc"].value = 5
+        pr["big_rgb"].value = big_rgb
         pr["has_pane"].value = pane is not None
         if story is not None:
             if story_key != self.story_key or "story" not in self.tex or self.tex["story"].size != story.get_size():

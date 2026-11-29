@@ -20,7 +20,9 @@ included in this repository.
 - **GPU renderer** (`--gpu 2`, `3` or `4`). Every wall, floor, object and sprite the game
   draws is captured from its draw list (screen-space polygons, textures, painter's order)
   and rasterised with OpenGL at the chosen scale: perspective-correct texturing, no
-  fixed-point wobble. The game's textures carry more detail than its 1× output shows.
+  fixed-point wobble. The game's textures carry more detail than its 1× output shows;
+  they are mipmapped with trilinear and anisotropic filtering, so they don't shimmer or
+  crawl while you move (`--gpu-filter off` gives the game's crisp nearest-texel look).
   It is the default; the game's own polygon fillers are switched off, which makes it faster.
   Checked against the game's own frames in 55 of its 58 3D rooms.
 - **Widescreen 16:9.** The 3D view is rendered wider (Hor+, wider field of view), and the
@@ -91,6 +93,7 @@ at 2×) start common setups.
 | `--gpu 2/3/4` | GPU renderer at that scale (default 2; needs widescreen) |
 | `--gpu 0` | the game's own renderer instead |
 | `--gpu-only off` | keep the game's own polygon fillers running too (by default the GPU draws everything) |
+| `--gpu-filter off` | nearest texels like the game instead of filtered, mipmapped textures |
 | `--render-scale 2/3` | the game's own renderer at 2×/3× (slower; turns the GPU renderer off) |
 | `--widescreen off` | original 4:3 layout |
 | `--game DIR` | the game folder (saved for next time) |

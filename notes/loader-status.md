@@ -386,3 +386,13 @@
   pointer through DS: when the sound driver's IRQ arrived while the game had DS loaded
   with a small selector (video memory, base 0xA0000), #GP at 0x00F10020 ("CPU exception
   13", seen opening the configuration screen; intermittent). Now `jmp fword ptr cs:[ptr]`.
+
+## Filtered textures (2026-11-29, v0.1.3)
+- "Wobbling" textures: the game's textures have more texels than the screen has pixels, so
+  nearest sampling shimmers as the view moves. gpu_render now writes two attachments:
+  palette indices (nearest, as before: the colour-remap effects and gpu_compare use them)
+  and colour from textures converted through the palette (premultiplied alpha, index 0
+  transparent), mipmapped, trilinear + 16x anisotropic. Cached per texture and palette
+  crc. The window shows the colour image in the pane (GL presenter: bigc; SDL path: RGB
+  surface). Type 0 polygons are perspective-correct too (was affine like the game; ~2% of
+  pixels change). --gpu-filter off restores nearest texels. ~6 ms/frame at 2x offline.

@@ -13,10 +13,10 @@ from gpu_render import GpuRenderer
 
 
 class GpuView:
-    def __init__(self, m, log, scale=2, skip_soft=False):
+    def __init__(self, m, log, scale=2, skip_soft=False, filtered=True):
         self.m, self.log = m, log
         self.S = scale
-        self.r = GpuRenderer()
+        self.r = GpuRenderer(filtered=filtered)      # filtered: mipmapped textures, no shimmer
         self.image = None          # last rendered frame (H*S x W*S palette indices)
         self.image_view = None     # (width, height) in game pixels it was rendered for
         self.frames = 0
@@ -34,7 +34,9 @@ class GpuView:
             return
         texs = self.cap.frame_textures(frame)
         with self.r.ctx:               # the window may have its own OpenGL context current
-            self.image = self.r.render(frame, texs, w, h, scale=self.S)
+            idx = self.r.render(frame, texs, w, h, scale=self.S, palette=bytes(self.m.video.palette))
+            # the filtered colour image when there is one (else the palette indices)
+            self.image = self.r.last_rgb if self.r.last_rgb is not None else idx
         self.image_view = (w, h)
         self.frames += 1
         self.ms += (time.perf_counter() - t0) * 1000

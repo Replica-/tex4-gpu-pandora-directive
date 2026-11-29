@@ -8,8 +8,12 @@ Vertices (20 bytes): x, y (20.12 screen pixels), z (depth, larger = farther),
 u, v (16.16 texels). Texture header: +0 row length, +4 row count, +0xC row offsets,
 then the pixels. Texel = row v, column u - except for the types in SWAP_UV (walls and
 other column-rendered surfaces), where u selects the row and v the column.
-The texture is sampled with nearest filtering like the game, but every pixel is
-perspective-correct (the game is affine across spans, or per 16-pixel blocks).
+Every pixel is perspective-correct (the game is affine across spans, or per 16-pixel
+blocks). Two outputs: palette indices (nearest texels, like the game; needed for the
+colour-remap effects) and, when a palette is given, a filtered colour image: textures
+converted through the palette, mipmapped, trilinear + anisotropic filtering. The game's
+textures have more texels than the screen has pixels, so nearest sampling shimmers
+("wobbling" textures) as the view moves; the filtered image does not.
 """
 import struct
 import zlib
@@ -21,8 +25,9 @@ import numpy as np
 SWAP_UV = {3, 4, 7, 8, 16, 17}
 # material types drawn with texel 0 transparent (others: by face flag 0x10, see below)
 TRANSPARENT_TYPES = {4, 8}
-# material types without perspective (the game interpolates them linearly)
-AFFINE_TYPES = {0}
+# material types drawn without perspective (the game interpolates type 0 linearly; drawing
+# it perspective-correct is better and changes ~2% of pixels, so none are affine here)
+AFFINE_TYPES = set()
 
 VS = """
 #version 330
@@ -40,7 +45,10 @@ void main() {
 """
 FS = """
 #version 330
-uniform usampler2D tex;
+uniform usampler2D tex;      // the game texture (palette indices)
+uniform sampler2D ctex;      // the same through the palette: premultiplied alpha, mipmapped
+uniform sampler2D pal;       // 256 x 1 palette (RGB)
+uniform bool filtered;       // colour output from ctex (else from the nearest index)
 uniform ivec2 tsize;         // texture columns, rows
 uniform bool swap_uv;
 uniform bool transparent;
@@ -48,19 +56,28 @@ uniform bool solid;          // fill with texel (0, 0)
 uniform bool remap;          // colour remap of the frame so far (sprite shadows): out = tex[screen]
 uniform usampler2D screen;
 in vec2 v_uv;
-out uint idx;
+layout(location = 0) out uint idx;
+layout(location = 1) out vec4 col;
+vec4 palc(uint i) { return vec4(texelFetch(pal, ivec2(int(i), 0), 0).rgb, 1.0); }
 void main() {
     if (remap) {
         uint s = texelFetch(screen, ivec2(gl_FragCoord.xy), 0).r;
         idx = texelFetch(tex, ivec2(int(s) % tsize.x, int(s) / tsize.x), 0).r;
+        col = palc(idx);
         return;
     }
-    if (solid) { idx = texelFetch(tex, ivec2(0), 0).r; return; }
+    if (solid) { idx = texelFetch(tex, ivec2(0), 0).r; col = palc(idx); return; }
     vec2 t = swap_uv ? v_uv.yx : v_uv;
     ivec2 c = clamp(ivec2(floor(t)), ivec2(0), tsize - 1);
     uint p = texelFetch(tex, c, 0).r;
     if (transparent && p == 0u) discard;
     idx = p;
+    if (filtered) {
+        vec4 f = texture(ctex, t / vec2(tsize));
+        col = vec4(transparent ? f.rgb / max(f.a, 1e-3) : f.rgb, 1.0);
+    } else {
+        col = palc(p);
+    }
 }
 """
 
@@ -78,8 +95,14 @@ def decode_vertices(rec):
 
 
 class GpuRenderer:
-    def __init__(self, ctx=None):
+    def __init__(self, ctx=None, filtered=True):
         self.ctx = ctx or moderngl.create_standalone_context(require=330)
+        self.filtered = filtered
+        self.ctextures = {}          # (texture key, palette crc) -> filtered colour texture, LRU
+        self.pal_tex = None
+        self.pal_key = None
+        self.last_rgb = None         # colour image of the last render (H x W x 3) with a palette
+        self.aniso = 16.0
         self.prog = self.ctx.program(vertex_shader=VS, fragment_shader=FS)
         self.textures = {}           # (ptr, w, h, crc) -> moderngl texture, LRU order
         self.max_textures = 768
@@ -95,10 +118,51 @@ class GpuRenderer:
             if self.fbo:
                 self.fbo.release()
                 self.rb.release()
-            self.rb = self.ctx.renderbuffer((w, h), components=1, dtype="u1")
-            self.fbo = self.ctx.framebuffer(color_attachments=[self.rb])
+                self.rb_col.release()
+            self.rb = self.ctx.renderbuffer((w, h), components=1, dtype="u1")       # indices
+            self.rb_col = self.ctx.renderbuffer((w, h), components=4, dtype="f1")   # colour
+            self.fbo = self.ctx.framebuffer(color_attachments=[self.rb, self.rb_col])
             self.size = (w, h)
         return self.fbo
+
+    def _palette(self, palette):
+        """palette: 768 bytes of 6-bit VGA DAC values -> (256 x 3 uint8, crc)."""
+        p = np.frombuffer(palette, dtype=np.uint8).astype(np.uint16)
+        p = np.minimum(255, p * 4 + (p >> 4)).astype(np.uint8).reshape(256, 3)
+        key = zlib.crc32(p.tobytes())
+        if key != self.pal_key:
+            if self.pal_tex is None:
+                self.pal_tex = self.ctx.texture((256, 1), 3, p.tobytes(), dtype="f1")
+                self.pal_tex.filter = (moderngl.NEAREST, moderngl.NEAREST)
+            else:
+                self.pal_tex.write(p.tobytes())
+            self.pal_key = key
+        return p, key
+
+    def ctexture(self, key, w, h, a, pal_rgb, pal_key):
+        """Filtered colour texture: through the palette, index 0 transparent (alpha 0,
+        premultiplied), mipmapped. Cached per texture and palette."""
+        ck = (key, pal_key)
+        t = self.ctextures.pop(ck, None)
+        if t is None:
+            idx = np.ascontiguousarray(a[:w * h])
+            rgba = np.empty((w * h, 4), dtype=np.uint8)
+            rgba[:, :3] = pal_rgb[idx]
+            rgba[:, 3] = 255
+            rgba[idx == 0] = 0
+            t = self.ctx.texture((w, h), 4, rgba.tobytes(), dtype="f1")
+            t.repeat_x = t.repeat_y = False
+            t.build_mipmaps()
+            t.filter = (moderngl.LINEAR_MIPMAP_LINEAR, moderngl.LINEAR)
+            try:
+                t.anisotropy = self.aniso
+            except Exception:
+                pass
+            self.stats["uploads_rgb"] = self.stats.get("uploads_rgb", 0) + 1
+            while len(self.ctextures) >= self.max_textures:
+                self.ctextures.pop(next(iter(self.ctextures))).release()
+        self.ctextures[ck] = t
+        return t
 
     def texture(self, ptr, w, h, pixels):
         """GPU texture for a game texture; pixels: bytes or a numpy view of guest memory.
@@ -106,6 +170,7 @@ class GpuRenderer:
         a = np.frombuffer(pixels, dtype=np.uint8) if isinstance(pixels, (bytes, bytearray)) else pixels
         step = max(1, a.shape[0] // 2048)
         key = (ptr, w, h, zlib.crc32(np.ascontiguousarray(a[::step]).tobytes()))
+        self.last_key, self.last_pixels = key, a
         t = self.textures.pop(key, None)
         if t is None:
             t = self.ctx.texture((w, h), 1, np.ascontiguousarray(a[:w * h]).tobytes(), dtype="u1")
@@ -179,19 +244,29 @@ class GpuRenderer:
         if tris:
             yield rec, np.concatenate(tris), False, mode == "transp", mode == "remap"
 
-    def render(self, draws, textures, view_w, view_h, scale=1, clear=0, offset=0.5):
+    def render(self, draws, textures, view_w, view_h, scale=1, clear=0, offset=0.5, palette=None):
         """draws: records from draw_capture; textures: ptr -> (w, h, bytes).
-        Returns a (view_h*scale, view_w*scale) uint8 array of palette indices."""
+        Returns a (view_h*scale, view_w*scale) uint8 array of palette indices. With a palette
+        (768 bytes, VGA DAC) self.last_rgb is the colour image (filtered textures)."""
         W, H = int(view_w * scale), int(view_h * scale)
         fbo = self._target(W, H)
         fbo.use()
-        fbo.clear(clear / 255.0, 0, 0, 0)
         ctx = self.ctx
         ctx.disable(moderngl.DEPTH_TEST | moderngl.CULL_FACE | moderngl.BLEND)
+        pal_rgb = pal_key = None
+        if palette is not None:
+            pal_rgb, pal_key = self._palette(palette)
+            self.pal_tex.use(3)
+            self.prog["pal"].value = 3
+        # attachment 0 (indices) gets the clear index; attachment 1 the clear colour
+        fbo.clear(clear / 255.0, 0, 0, 0)
+        if pal_rgb is not None:
+            r, g, b = (pal_rgb[clear] / 255.0).tolist()
+            self.clear_prog_colour(fbo, W, H, clear, (r, g, b))
         self.prog["view"].value = (float(view_w), float(view_h))
         prims = list(self.primitives(draws, textures, offset))
         if not prims:
-            return self.read(fbo, W, H)
+            return self._finish(fbo, W, H, palette is not None)
         data = np.concatenate([p[1] for p in prims]).astype(np.float32).tobytes()
         if len(data) > self.vbo.size:
             self.vbo.orphan(len(data) * 2)
@@ -203,6 +278,11 @@ class GpuRenderer:
             t = self.texture(rec["tex"], tw, th, px)
             t.use(0)
             self.prog["tex"].value = 0
+            filt = bool(self.filtered and pal_rgb is not None and not remap and transp != "flat")
+            if filt:
+                self.ctexture(self.last_key, tw, th, self.last_pixels, pal_rgb, pal_key).use(2)
+                self.prog["ctex"].value = 2
+            self.prog["filtered"].value = filt
             self.prog["tsize"].value = (tw, th)
             self.prog["swap_uv"].value = swap
             self.prog["transparent"].value = transp is True
@@ -221,6 +301,25 @@ class GpuRenderer:
             first += cnt
         self.stats["frames"] += 1
         self.stats["draws"] += len(prims)
+        return self._finish(fbo, W, H, palette is not None)
+
+    def clear_prog_colour(self, fbo, W, H, index, rgb):
+        """Clear both attachments: the index one to index, the colour one to rgb (a single
+        clear colour would land in both, as an integer in one and a float in the other)."""
+        if getattr(self, "_clear_rb", None) is None or self._clear_size != (W, H):
+            self._clear_fbo = self.ctx.framebuffer(color_attachments=[self.rb_col])
+            self._clear_size = (W, H)
+            self._clear_rb = True
+        self._clear_fbo.use()
+        self._clear_fbo.clear(*rgb, 1.0)
+        fbo.use()
+
+    def _finish(self, fbo, W, H, colour):
+        if colour:
+            raw = fbo.read(components=3, attachment=1, dtype="f1")
+            self.last_rgb = np.frombuffer(raw, dtype=np.uint8).reshape(H, W, 3)[::-1].copy()
+        else:
+            self.last_rgb = None
         return self.read(fbo, W, H)
 
     def read(self, fbo, W, H):
