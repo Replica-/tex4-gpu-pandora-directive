@@ -286,7 +286,7 @@ class Machine:
         self.write(self.FAR_PTR, struct.pack("<IH", eip_handler, cs))
         return self.FAR_JMP
 
-    FAR_JMP = STUB_BASE + 0x20       # jmp fword ptr [FAR_PTR]
+    FAR_JMP = STUB_BASE + 0x20       # jmp fword ptr cs:[FAR_PTR]
     FAR_PTR = STUB_BASE + 0x30
 
     def start_ring3(self, eip, esp, ds, es, fs=0, gs=0):
@@ -294,7 +294,10 @@ class Machine:
         mu = self.mu
         mu.mem_write(STUB_BASE, b"\xCF")  # iretd
         mu.mem_write(self.IRET_STUB, b"\xCF")
-        mu.mem_write(self.FAR_JMP, b"\xFF\x2D" + struct.pack("<I", self.FAR_PTR))   # jmp fword [ptr]
+        # jmp fword ptr cs:[ptr]: through CS (always flat). Through DS it faulted (#GP) when an
+        # IRQ for a handler in another segment (the sound driver) arrived while the game had
+        # DS loaded with a small selector (e.g. video memory, base 0xA0000, limit 64 KiB).
+        mu.mem_write(self.FAR_JMP, b"\x2E\xFF\x2D" + struct.pack("<I", self.FAR_PTR))
         frame_esp = STUB_BASE + 0x800
         frame = struct.pack("<5I", eip, sel(IDX_CODE), EFLAGS_IF | EFLAGS_IOPL3 | 0x2, esp, sel(IDX_DATA))
         mu.mem_write(frame_esp, frame)

@@ -327,7 +327,8 @@ def main():
                             {"vips": args.vips, "slice": args.slice, "patches": args.patch, "smooth": True, "slice_jitter": True,
                              "native": args.native, "widescreen": args.widescreen,
                              "render_scale": args.render_scale, "gpu": args.gpu,
-                             "gpu_only": bool(args.gpu and args.gpu_only), "kbd_fair": True})
+                             "gpu_only": bool(args.gpu and args.gpu_only), "kbd_fair": True,
+                             "force_view": True})
 
     # The 3D view is drawn off-screen, then copied to video memory by one of two blit
     # routines (found by tracing writes to the screen). Hooking them gives a cheap
@@ -422,6 +423,9 @@ def main():
     ws = widescreen.Widescreen(m, dpmi, log, enabled=args.widescreen == "on",
                                scale=args.render_scale if args.widescreen == "on" else 1)
     m.widescreen = ws
+    # the 3D view stays in the panel frame at high quality (see Widescreen.force_view);
+    # recordings made before this replay without it
+    ws.force_view = (not exact_replay) or bool(player.meta.get("force_view"))
     nat = None
     if args.native != "off":
         import native

@@ -224,9 +224,46 @@ class Widescreen:
         self.cursor_target = self.pick_x = self.cursor_canvas = None
 
     # ------------------------------------------------------------ renderer setup
+    # ------------------------------------------------------------ forced view settings
+    # The game's settings block (CONFIG.INI [PREF], found by diffing memory between configs):
+    # 0x2B9F01 movement-mode window size (0..9 = sizes 1..0), 0x2B9F05 mouse speed,
+    # 0x2B9F06 rendering quality (0 low, 1 med, 2 high). Low quality runs movement mode in
+    # 320x200 VGA (no GPU frame there: black with the game's fillers off); sizes other
+    # than 4 leave the panel layout. With force_view they stay at 428x324 / high.
+    WINDOW_SIZE, RENDERING = 0x2B9F01, 0x2B9F06
+    force_view = False
+    prefs_shown = False
+    PREFS_CRC = 0x22DEC394             # "MOVEMENT MODE / Window Size" title rows (indices)
+    PREFS_BLANK = (302, 170, 627, 355)  # x0, y0, x1, y1: window size + rendering quality
+
+    def _enforce_view(self):
+        m = self.m
+        if m.r8(self.WINDOW_SIZE) != 3:
+            m.w8(self.WINDOW_SIZE, 3)
+        if m.r8(self.RENDERING) != 2:
+            m.w8(self.RENDERING, 2)
+
+    def _hide_prefs(self, screen):
+        """The configuration screen's Preferences tab: blank the window size and rendering
+        quality options (they are forced). Returns the screen to compose."""
+        import zlib
+        self.prefs_shown = zlib.crc32(np.ascontiguousarray(screen[172:196, 340:590]).tobytes()) == self.PREFS_CRC
+        if not self.prefs_shown:
+            return screen
+        x0, y0, x1, y1 = self.PREFS_BLANK
+        screen = screen.copy()
+        screen[y0:y1, x0:x1] = np.bincount(screen[y0:y1, x0:x1].ravel()).argmax()
+        return screen
+
+    def in_prefs_blank(self, gx, gy):
+        x0, y0, x1, y1 = self.PREFS_BLANK
+        return self.prefs_shown and x0 <= gx < x1 and y0 <= gy < y1
+
     def update(self):
         """Called every loop pass: (re)widen the renderer when the game sets up a view."""
         m = self.m
+        if self.force_view:
+            self._enforce_view()
         cur_buf = m.r32(V_BUF)
         if cur_buf != self.buf:
             self.orig_buf = cur_buf
@@ -370,6 +407,8 @@ class Widescreen:
     def compose(self, screen):
         """screen: 480x640 uint8 video memory. Returns the 480x854 canvas (layout A)."""
         c = np.zeros((CANVAS_H, CANVAS_W), dtype=np.uint8)
+        if self.force_view:
+            screen = self._hide_prefs(screen)
         self._check_panel(screen)
         geom = self.layout()
         if geom != PANEL:

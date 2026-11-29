@@ -372,3 +372,17 @@
 - Fullscreen: with an OPENGL display pygame keeps reporting the first surface size; the
   picture was drawn at 1708x960 into a 2560x1440 screen. window_size() uses
   get_window_size(); fullscreen asks for the desktop size.
+
+## Forced view settings, IRQ trampoline fix (2026-11-29, v0.1.1)
+- Settings block (memory diff between two CONFIG.INIs): 0x2B9F01 movement-mode window size
+  (0-9 = sizes 1-0), 0x2B9F05 mouse speed, 0x2B9F06 rendering quality (0 low, 2 high).
+  Low quality runs movement mode in 320x200 VGA: no GPU frame there, and with the game's
+  fillers off the view was black (the Steam CONFIG.INI ships Rendering=Low, WindowSize=7).
+  Widescreen.force_view (live and new recordings) keeps size 4 / high every loop pass,
+  swallows F2-F4 and, in movement mode, 1-0, and blanks those two option groups on the
+  configuration screen's Preferences tab (recognised by a checksum of its title rows) and
+  ignores clicks there.
+- IRQ trampoline (machine.FAR_JMP) for handlers in another code segment read its far
+  pointer through DS: when the sound driver's IRQ arrived while the game had DS loaded
+  with a small selector (video memory, base 0xA0000), #GP at 0x00F10020 ("CPU exception
+  13", seen opening the configuration screen; intermittent). Now `jmp fword ptr cs:[ptr]`.

@@ -246,6 +246,12 @@ class ProbeScript:
                                   for i in range(0, 768, 3)])
                 pygame.image.save(surf, st["wsframe"])
             self.m.log(f"[widescreen] calls={getattr(ws, 'calls', 0)} code={self.m.read(ws.trap_at, 6).hex()} copies={ws.copies} active={ws.active} geom={ws.geom}")
+        if "vramdump" in st:             # save the 640x480 screen as palette indices (.npy)
+            import numpy as np
+            v = self.m.video
+            off = v.bank * 0x10000
+            v.vram[off:off + 0x10000] = self.m.read(0xA0000, 0x10000)
+            np.save(st["vramdump"], np.frombuffer(bytes(v.vram[:640 * 480]), dtype=np.uint8).reshape(480, 640))
         if "winshot" in st:              # save what the window shows (after the next present)
             import pygame
             win = self.m.window

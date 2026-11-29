@@ -131,8 +131,33 @@ class GameWindow:
         if ix or iy:
             self.m.mouse["move"](ix, iy)
 
+    VIEW_KEYS = {pygame.K_F2, pygame.K_F3, pygame.K_F4}     # rendering quality hotkeys
+    SIZE_KEYS = {getattr(pygame, f"K_{i}") for i in range(10)}   # movement-mode window size
+
+    def _view_key(self, e, down):
+        """Keys that change the (forced) view settings: F2-F4 always, 1-0 in movement mode.
+        A key swallowed on the way down is swallowed on the way up too."""
+        held = self.__dict__.setdefault("_swallowed", set())
+        if not down:
+            if e.key in held:
+                held.discard(e.key)
+                return True
+            return False
+        if e.key in self.VIEW_KEYS or (e.key in self.SIZE_KEYS and self.in_movement_mode()):
+            held.add(e.key)
+            return True
+        return False
+
+    def _cursor_game_pos(self):
+        if self.ws is not None and self.cur is not None and self._owns_cursor():
+            gx, gy, _ = self.ws.canvas_to_game(*self.cur)
+            return gx, gy
+        return self.m.r16(0x2C0167), self.m.r16(0x2C0169)
+
     def _button(self, bit, down):
         mouse = self.m.mouse
+        if down and self.ws is not None and self.ws.force_view and self.ws.in_prefs_blank(*self._cursor_game_pos()):
+            return                          # a click on the hidden (forced) view options
         if down:
             mouse["buttons"] |= bit
             mouse["presses"][{1: 0, 2: 1, 4: 2}[bit]] += 1
@@ -313,6 +338,8 @@ class GameWindow:
                 if e.key == pygame.K_F4 and (e.mod & pygame.KMOD_ALT):
                     self._release_all()      # Alt+F4 closes the window, not a game key
                     self.closed = True
+                    continue
+                if self.ws is not None and self.ws.force_view and self._view_key(e, down):
                     continue
                 if down and e.key == pygame.K_F12:
                     self.shot_requested = True; continue
