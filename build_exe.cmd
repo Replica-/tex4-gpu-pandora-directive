@@ -8,12 +8,10 @@ if exist "dist\Pandora\run" (
   if exist "dist\_run_keep" rmdir /s /q "dist\_run_keep"
   move "dist\Pandora\run" "dist\_run_keep" >nul || exit /b 1
 )
-"%PYTHON%" -m PyInstaller --noconfirm --clean --onedir --noconsole ^
-  --name Pandora --distpath dist --workpath build --specpath build ^
-  --paths src --add-data "%~dp0src\*.py;." ^
-  --collect-all unicorn --collect-all capstone --collect-all moderngl --collect-all glcontext ^
-  --collect-all sounddevice --collect-all _sounddevice_data --collect-submodules numba --collect-submodules llvmlite ^
-  src\pandora_main.py
+rem the splash screen image (pandora.spec shows it with a status line while the game starts)
+"%PYTHON%" src\make_splash.py build\splash.png
+if errorlevel 1 exit /b 1
+"%PYTHON%" -m PyInstaller --noconfirm --clean --distpath dist --workpath build pandora.spec
 set BUILD_ERR=%errorlevel%
 if exist "dist\_run_keep" (
   if not exist "dist\Pandora" mkdir "dist\Pandora"

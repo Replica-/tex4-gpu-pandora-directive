@@ -1,7 +1,7 @@
 """Story overlay: path flags, good guy points, and labels on dialogue options.
 
 Data: run/dialogue_effects.json (made by script_dis.py from CHARCODE.AP / ROOMCODE.AP):
-for each dialogue menu with story effects, what each option does to the A/C path flags
+for every dialogue menu, what each option does to the A/C path flags
 and the good guy points. Variables are the game's script bytes var[i] = 0x2E07B6 + i.
 
 Path rule (the game's Alt+J K Y debug screen, 0x21C32F): C flag == 4 -> B, C >= 3 -> C,
@@ -44,15 +44,47 @@ class Story:
             with open(DATA, encoding="utf-8") as f:
                 d = json.load(f)
             self.event_labels = d.get("event_labels", [])
-            for cp in d.get("choice_points", []):
-                if cp.get("opcode") not in ("34", "79"):
-                    continue
+            cps = [cp for cp in d.get("choice_points", []) if cp.get("opcode") in ("34", "79")]
+            # menus of one script chunk by offset, for following an option's "next menu" exits
+            by_chunk = {}
+            for cp in cps:
+                by_chunk.setdefault((cp["file"], cp["chunk"]), {})[int(cp["offset"], 16)] = cp
+            for cp in cps:
+                chunk = by_chunk[(cp["file"], cp["chunk"])]
                 key = (int(cp["offset"], 16), cp["operand_hex"])
-                self.menus[key] = {o["option"]: (*option_label(o.get("effects", []), o.get("summary") or ""),
-                                                 o.get("summary") or "")
-                                   for o in cp["options"]}
+                opts = {}
+                for o in cp["options"]:
+                    letters, pts = option_label(o.get("effects", []), o.get("summary") or "")
+                    later = "" if (letters or pts) else self._later(chunk, o)
+                    opts[o["option"]] = (letters, pts, o.get("summary") or "", later)
+                self.menus[key] = opts
+            self.complete = d.get("choice_points_total") == len(d.get("choice_points", []))
         except (OSError, ValueError, KeyError):
             self.event_labels = []
+
+    complete = False
+
+    @staticmethod
+    def _later(chunk, option, limit=60):
+        """Effects of the answers further down this option's branch (the menus it leads to,
+        and the menus those lead to): -> "" (none), or path letters / "+N" (best points)."""
+        seen, todo, letters, best = set(), [option], [], 0
+        while todo and len(seen) < limit:
+            o = todo.pop()
+            for ex in o.get("exits", []):
+                if not ex.startswith("menu@"):
+                    continue
+                off = int(ex[5:], 16)
+                if off in seen or off not in chunk:
+                    continue
+                seen.add(off)
+                for o2 in chunk[off]["options"]:
+                    l2, p2 = option_label(o2.get("effects", []), "")
+                    letters += [c for c in l2 if c in "abc"]
+                    best = max(best, p2)
+                    todo.append(o2)
+        out = "".join(dict.fromkeys(letters))
+        return out + (f"+{best}" if best else "")
 
     def state(self):
         m = self.m
@@ -71,13 +103,18 @@ class Story:
         return {"A": a, "C": c, "points": pts, "path": path, "events": earned}
 
     def menu(self):
-        """Options of the dialogue menu on screen: [(slot 0..2, game x, game y, letters, points, summary)]."""
+        """Options of the dialogue menu on screen: [(slot 0..2, game x, game y, letters, points,
+        summary, later)]. letters/points: this answer's own effect; later: what answers
+        further down its branch can do ("" = nothing anywhere down it)."""
         m = self.m
         mask = m.r8(OPT_MASK)
         if not mask:
             return []
         at = m.r32(MENU_AT)
-        if not (0x1000 <= at < 0x05000000) or m.r8(at) not in (0x34, 0x79) or m.r32(SCRIPT_PC) != at + 7:
+        # answers on screen (mask), the menu opcode they came from, and that exact menu in the
+        # data. (The script PC is not checked: it sits at the menu only for a moment, then the
+        # interpreter runs other scripts, e.g. the scene's animation, while the answers show.)
+        if not (0x1000 <= at < 0x05000000) or m.r8(at) not in (0x34, 0x79):
             return []
         opts = self.menus.get((at - m.r32(SCRIPT_BASE), m.read(at + 1, 6).hex()))
         if not opts:
@@ -86,9 +123,7 @@ class Story:
         for slot in range(3):
             if not mask >> slot & 1 or slot + 1 not in opts:
                 continue
-            letters, pts, summary = opts[slot + 1]
-            if not letters and not pts:
-                continue
+            letters, pts, summary, later = opts[slot + 1]
             x, y = m.r16(SLOTS + 11 * slot), m.r16(SLOTS + 11 * slot + 2)
-            out.append((slot, x, y, letters, pts, summary))
+            out.append((slot, x, y, letters, pts, summary, later))
         return out

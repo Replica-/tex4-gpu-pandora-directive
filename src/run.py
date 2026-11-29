@@ -79,13 +79,20 @@ def _ensure_story_data(game_dir):
     """The story overlay's data (run/dialogue_effects.json) is made from the game's scripts."""
     out = os.path.join(RUN_DIR, "dialogue_effects.json")
     if os.path.exists(out):
-        return
+        try:                                    # every choice point (older files: story ones only)
+            import json as _json
+            with open(out, encoding="utf-8") as f:
+                d = _json.load(f)
+            if d.get("choice_points_total") == len(d.get("choice_points", [])):
+                return
+        except (OSError, ValueError):
+            pass
     try:
         import script_dis
         script_dis.GAME_DIR, script_dis.OUT_JSON = game_dir, out
         import sys as _sys
         saved = _sys.argv
-        _sys.argv = ["script_dis"]
+        _sys.argv = ["script_dis", "--all"]
         try:
             script_dis.main()
         finally:
@@ -426,6 +433,8 @@ def main():
     # the 3D view stays in the panel frame at high quality (see Widescreen.force_view);
     # recordings made before this replay without it
     ws.force_view = (not exact_replay) or bool(player.meta.get("force_view"))
+    if ws.force_view and ws.enabled:
+        ws.install_sync()
     nat = None
     if args.native != "off":
         import native

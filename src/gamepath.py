@@ -113,6 +113,8 @@ def candidates():
 
 def ask_user(initial=None):
     """Folder picker (Tk). Returns a valid game folder or None (cancelled)."""
+    import splash
+    splash.close()                     # the EXE's splash (also Tk) must not cover the dialog
     import tkinter as tk
     from tkinter import filedialog, messagebox
     root = tk.Tk()

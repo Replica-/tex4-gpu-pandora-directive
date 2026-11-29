@@ -257,6 +257,8 @@ class ProbeScript:
             win = self.m.window
             win.present()
             pygame.image.save(win.snapshot(), st["winshot"])
+            if getattr(win, "_story_surf", None) is not None:      # the story overlay layer too
+                pygame.image.save(win._story_surf, st["winshot"].replace(".png", "_story.png"))
         if "wscanvas" in st:             # save the composed widescreen canvas
             import pygame, numpy as np
             v = self.m.video

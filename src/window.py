@@ -48,6 +48,8 @@ class GameWindow:
         self.gl_failed = os.environ.get("PANDORA_GL", "1") == "0"
         pygame.init()
         self._open_display()
+        import splash
+        splash.close()                 # the EXE's splash screen: the window is here now
         self.closed = False
         self.scan_queue = []
         self.new_scans = []
@@ -520,7 +522,8 @@ class GameWindow:
         out = (W * S, H * S)
         story = key = None
         if self.story_on and v.vesa_mode is not None:
-            key = (repr(self.story.state()), repr(self.story.menu()), out, self.cw)
+            key = (repr(self.story.state()), repr(self.story.menu()), out, self.cw,
+                   self.ws.layout() if self.ws is not None else None)
             if key != getattr(self, "_story_key", None) or getattr(self, "_story_surf", None) is None:
                 surf = pygame.Surface(out, pygame.SRCALPHA)
                 surf.fill((0, 0, 0, 0))
@@ -574,22 +577,32 @@ class GameWindow:
         k = surf.get_width() // (self.cw if self.cw else 640) or 1   # canvas scale
         if getattr(self, "_font_k", None) != k:
             pygame.font.init()
-            self._font = pygame.font.SysFont("arial", 12 * k, bold=True)
+            self._font = pygame.font.SysFont("arial", 12 * k, bold=True)        # dialogue badges
+            self._font_small = pygame.font.SysFont("arial", 9 * k, bold=True)   # path tally
             self._font_k = k
         f = self._font
+        fs = self._font_small
         st = self.story.state()
         lines = [(f"Good guy points: {st['points']}", (120, 230, 120)),
                  (f"A flag {st['A']}   C flag {st['C']}", (200, 200, 200)),
                  (f"Path if it ended now: {st['path']}", (255, 210, 90))]
-        wmax = max(f.size(t)[0] for t, _ in lines)
-        x0 = surf.get_width() - wmax - 10 * k
-        box = pygame.Surface((wmax + 8 * k, 16 * k * len(lines) + 4 * k), pygame.SRCALPHA)
-        box.fill((0, 0, 0, 170))
-        surf.blit(box, (x0 - 4 * k, 2 * k))
+        wmax = max(fs.size(t)[0] for t, _ in lines)
+        lh = 11 * k
+        # top right corner of the 3D view (the right column has the game's own text)
+        right, top = surf.get_width() - 4 * k, 2 * k
+        geom = self.ws.layout() if (self.ws is not None and self.cw != 640) else None
+        if geom is not None:
+            w, h, x, y = geom
+            px = 12 if geom == (428, 324, 12, 12) else x
+            right, top = (px + w + (self.cw - 640)) * k - 4 * k, y * k + 3 * k
+        x0 = right - wmax - 4 * k
+        box = pygame.Surface((wmax + 8 * k, lh * len(lines) + 4 * k), pygame.SRCALPHA)
+        box.fill((0, 0, 0, 150))
+        surf.blit(box, (x0 - 4 * k, top))
         for i, (t, col) in enumerate(lines):
-            surf.blit(f.render(t, True, col), (x0, 4 * k + 16 * k * i))
+            surf.blit(fs.render(t, True, col), (x0, top + 2 * k + lh * i))
         colors = {"a": (90, 200, 255), "b": (230, 230, 230), "c": (255, 110, 110)}
-        for slot, gx, gy, letters, pts, summary in self.story.menu():
+        for slot, gx, gy, letters, pts, summary, later in self.story.menu():
             parts = []
             for ch in letters:
                 if ch in colors:
@@ -598,16 +611,28 @@ class GameWindow:
                     parts.append(("?", (200, 200, 120)))
             if pts:
                 parts.append((f"+{pts}", (120, 230, 120)))
+            bf, dy = f, 0                       # badge font (direct effects: the normal one)
+            if not parts:
+                bf, dy = fs, 2 * k              # compact: the answer text may run long
+                if later:      # this answer does nothing itself; answers further down its branch can
+                    parts.append(("→", (170, 170, 170)))
+                    for ch in later.split("+")[0]:
+                        if ch in colors:
+                            parts.append((ch.upper(), tuple(int(v * 0.8) for v in colors[ch])))
+                    if "+" in later:
+                        parts.append(("+" + later.split("+")[1], (100, 190, 100)))
+                else:
+                    parts.append(("—", (190, 190, 190)))     # nothing down this branch
             x, y = (630, gy) if self.cw == 640 else self.ws.game_to_canvas(630, gy)
             x, y = x * k, y * k
-            width = sum(f.size(t)[0] + 3 * k for t, _ in parts) + 4 * k
+            width = sum(bf.size(t)[0] + 3 * k for t, _ in parts) + 4 * k
             bg = pygame.Surface((width, 15 * k), pygame.SRCALPHA)
             bg.fill((0, 0, 0, 200))
             surf.blit(bg, (x - width, y - k))
             cx = x - width + 3 * k
             for t, col in parts:
-                surf.blit(f.render(t, True, col), (cx, y - k))
-                cx += f.size(t)[0] + 3 * k
+                surf.blit(bf.render(t, True, col), (cx, y - k + dy))
+                cx += bf.size(t)[0] + 3 * k
 
     def close(self):
         pygame.quit()

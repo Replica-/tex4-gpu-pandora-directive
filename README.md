@@ -32,8 +32,12 @@ included in this repository.
   Windows MIDI mapper.
 - **Better controls.** W/A/S/D walk (switching to movement mode and back automatically),
   mouse-look with its own sensitivity, smoothed mouse.
-- **Story overlay** (F3). Good-guy points, path flags and "the ending if it ended now";
-  dialogue answers that change the story get a badge (A / B / C path, +N points).
+- **Story overlay** (press F3 to hide or show it). Good-guy points, path flags and "the
+  ending if it ended now" in the top-right corner of the 3D view. Every dialogue answer
+  gets a badge: A / B / C (pushes toward that path) and +N (good-guy points) for its own
+  effect, `?` when it only applies under a condition, `→ C A +2` when the answer itself
+  does nothing but answers further down its branch can, and a dash (—) when nothing down that
+  branch affects the story.
 - **Portable EXE.** `Pandora.exe` finds the Steam installation itself (all Steam
   libraries) or asks for the game folder once, and keeps everything it writes in a
   `run` folder next to itself.

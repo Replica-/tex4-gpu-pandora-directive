@@ -86,6 +86,33 @@ class Widescreen:
         """Scale of the full-resolution pane the window shows (GPU scale or render scale)."""
         return self.gpu.S if self.gpu is not None else self.S
 
+    # The game sets its view up (centre, edges, pitch, row table) through a per-mode driver
+    # table (0x2D1757 / 0x2D175B / 0x2D175F, copied into the active slot 0x2D1753 when the
+    # mode changes). Widening only at the next loop pass left a window in which the game
+    # projected objects with its own 4:3 centre and walls with the wide one: objects stood
+    # ~107 px off and stayed there while the camera did not move (interactive mode).
+    # Each entry now points at a stub: call the routine, INT E5 (widen at once), ret.
+    SETUP_SLOTS = (0x2D1757, 0x2D175B, 0x2D175F)
+    SETUP_ACTIVE = 0x2D1753
+
+    def install_sync(self):
+        import struct
+        from machine import STUB_BASE
+        m = self.m
+        stub_area = STUB_BASE + 0x400
+        for i, slot in enumerate(self.SETUP_SLOTS):
+            orig = m.r32(slot)
+            if not orig:
+                continue
+            stub = stub_area + 16 * i
+            code = bytes([0xE8]) + struct.pack("<i", orig - (stub + 5)) + bytes([0xCD, 0xE5, 0xC3])
+            m.write_code_safe(stub, code)
+            m.w32(slot, stub)
+            if m.r32(self.SETUP_ACTIVE) == orig:
+                m.w32(self.SETUP_ACTIVE, stub)
+        m.int_handlers[0xE5] = lambda mm: self.update()
+        self.log("[widescreen] view setup widened synchronously (driver table stubs)")
+
     def _move_rowtable(self):
         """The y*pitch row table has room for 480 rows; a scaled view needs more. Point the
         17 code references (and the native wall loop) at a table in the host region."""
@@ -302,8 +329,14 @@ class Widescreen:
         rows = np.arange(rh, dtype=np.uint32) * rw
         m.mem[self.rowtab:self.rowtab + 4 * rh] = rows.view(np.uint8)
         m.w32(V_BUF, target)
+        same_view = self.wide == rw and self.geom == (w, h, x, y)
         self.wide, self.geom, self.active = rw, (w, h, x, y), True
-        self.frame = None                  # no wide frame of this view yet
+        if not same_view:
+            self.frame = None              # no wide frame of this view yet
+            self.big = None
+        # else: the game set the same view up again (e.g. switching between interactive and
+        # movement mode): keep showing the last frame until the next one, instead of the
+        # (blank, with the GPU renderer) 3D view in video memory: no black blink
         m.w8(REDRAW, m.r8(REDRAW) | 8)     # interactive mode only redraws on changes: ask now
         self.log(f"[widescreen] view {w}x{h} at {x},{y} rendered {wide} wide")
 

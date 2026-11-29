@@ -3,7 +3,7 @@ run/
 # build output
 dist/
 build/
-*.spec
+build/*.spec
 # Python
 __pycache__/
 *.pyc

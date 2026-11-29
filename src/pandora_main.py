@@ -21,7 +21,10 @@ def main():
     os.makedirs(run_dir, exist_ok=True)
     os.environ["PANDORA_RUN"] = run_dir
     os.environ.setdefault("NUMBA_CACHE_DIR", os.path.join(run_dir, "numba_cache"))
+    import splash
+    splash.status("Starting...")
     if os.environ.get("PANDORA_SMOKETEST"):      # CI self-check without the game
+        splash.close()
         import smoketest
         sys.exit(smoketest.main(run_dir))
     import faulthandler                # a native crash writes the Python stack here
@@ -32,12 +35,15 @@ def main():
     try:
         import run
         run.main()
+        splash.close()
     except SystemExit as e:
+        splash.close()
         if frozen and e.code not in (None, 0) and isinstance(e.code, str):
             import ctypes
             ctypes.windll.user32.MessageBoxW(None, e.code, "Pandora Directive", 0x30)
         raise
     except BaseException:
+        splash.close()
         import traceback
         txt = traceback.format_exc()
         crash = os.path.join(run_dir, "crash.txt")

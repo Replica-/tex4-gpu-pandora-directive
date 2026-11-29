@@ -58,6 +58,8 @@ class NativeRenderer:
         self.buf_addr = np.zeros(4096, dtype=np.int64)
         self.buf_val = np.zeros(4096, dtype=np.uint8)
         # warm up the JIT so the first in-game call is not slow
+        import splash
+        splash.renderer_step("wall columns")
         wall_column(m.mem, 0, 0, 0, 0, 1, 1, False, self.buf_addr, self.buf_val)
         if mode == "shadow":
             m.mu.hook_add(UC_HOOK_CODE, self._on_entry, None, self.entry, self.entry)
@@ -72,10 +74,14 @@ class NativeRenderer:
             m.write_code_safe(self.entry, bytes([0xCD, 0xF1, 0x90, 0x90, 0x90]))
             m.int_handlers[0xF1] = self._on_trap
         log(f"[native] wall column mapper: {mode}")
+        splash.renderer_step("floors and ceilings")
         self._init_floor(mode)
+        splash.renderer_step("walls")
         self._init_wallseg(mode)
+        splash.renderer_step("polygons")
         self._init_poly(mode)
         self._init_clear(mode)
+        splash.status("Starting the game...")
 
     # ------------------------------------------------------------------ wall segments
     def _init_wallseg(self, mode):
