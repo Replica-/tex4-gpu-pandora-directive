@@ -1,0 +1,586 @@
+"""Live game window: shows the emulated framebuffer and feeds mouse/keyboard input."""
+import os
+import time
+os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
+import pygame
+
+# pygame key -> PC scancode set 1 (make code; extended keys get an 0xE0 prefix)
+SCANCODES = {
+    pygame.K_ESCAPE: 0x01, pygame.K_1: 0x02, pygame.K_2: 0x03, pygame.K_3: 0x04, pygame.K_4: 0x05,
+    pygame.K_5: 0x06, pygame.K_6: 0x07, pygame.K_7: 0x08, pygame.K_8: 0x09, pygame.K_9: 0x0A,
+    pygame.K_0: 0x0B, pygame.K_MINUS: 0x0C, pygame.K_EQUALS: 0x0D, pygame.K_BACKSPACE: 0x0E,
+    pygame.K_TAB: 0x0F, pygame.K_q: 0x10, pygame.K_w: 0x11, pygame.K_e: 0x12, pygame.K_r: 0x13,
+    pygame.K_t: 0x14, pygame.K_y: 0x15, pygame.K_u: 0x16, pygame.K_i: 0x17, pygame.K_o: 0x18,
+    pygame.K_p: 0x19, pygame.K_LEFTBRACKET: 0x1A, pygame.K_RIGHTBRACKET: 0x1B, pygame.K_RETURN: 0x1C,
+    pygame.K_LCTRL: 0x1D, pygame.K_a: 0x1E, pygame.K_s: 0x1F, pygame.K_d: 0x20, pygame.K_f: 0x21,
+    pygame.K_g: 0x22, pygame.K_h: 0x23, pygame.K_j: 0x24, pygame.K_k: 0x25, pygame.K_l: 0x26,
+    pygame.K_SEMICOLON: 0x27, pygame.K_QUOTE: 0x28, pygame.K_BACKQUOTE: 0x29, pygame.K_LSHIFT: 0x2A,
+    pygame.K_BACKSLASH: 0x2B, pygame.K_z: 0x2C, pygame.K_x: 0x2D, pygame.K_c: 0x2E, pygame.K_v: 0x2F,
+    pygame.K_b: 0x30, pygame.K_n: 0x31, pygame.K_m: 0x32, pygame.K_COMMA: 0x33, pygame.K_PERIOD: 0x34,
+    pygame.K_SLASH: 0x35, pygame.K_RSHIFT: 0x36, pygame.K_LALT: 0x38, pygame.K_SPACE: 0x39,
+    pygame.K_F1: 0x3B, pygame.K_F2: 0x3C, pygame.K_F3: 0x3D, pygame.K_F4: 0x3E, pygame.K_F5: 0x3F,
+    pygame.K_F6: 0x40, pygame.K_F7: 0x41, pygame.K_F8: 0x42, pygame.K_F9: 0x43, pygame.K_F10: 0x44,
+    pygame.K_F11: 0x57, pygame.K_F12: 0x58,
+    pygame.K_UP: 0x48, pygame.K_DOWN: 0x50, pygame.K_LEFT: 0x4B, pygame.K_RIGHT: 0x4D,
+    pygame.K_HOME: 0x47, pygame.K_END: 0x4F, pygame.K_PAGEUP: 0x49, pygame.K_PAGEDOWN: 0x51,
+    pygame.K_INSERT: 0x52, pygame.K_DELETE: 0x53,
+}
+EXTENDED = {pygame.K_UP, pygame.K_DOWN, pygame.K_LEFT, pygame.K_RIGHT, pygame.K_HOME, pygame.K_END,
+            pygame.K_PAGEUP, pygame.K_PAGEDOWN, pygame.K_INSERT, pygame.K_DELETE, pygame.K_RCTRL}
+
+
+class GameWindow:
+    def __init__(self, machine, scale=2):
+        self.m = machine
+        self.scale = scale
+        self.ws = getattr(machine, "widescreen", None)     # widescreen mod (854x480 canvas)
+        self.ws_toggle_ok = True    # F9 (off while recording: the setting is part of the recording)
+        self.cw = 854 if (self.ws and self.ws.enabled) else 640
+        self.rs = self.ws.OS if (self.ws and self.cw != 640) else 1   # render scale of the canvas
+        self.cur = None             # widescreen: our cursor on the canvas (interactive mode)
+        import story
+        self.story = story.Story(machine)
+        self.story_on = True        # F3: path / good guy points overlay
+        self.size = (self.cw * scale, 480 * scale)
+        self.smooth_filter = True   # F5: smooth (linear) or sharp (nearest) GPU scaling
+        self.gpu = True
+        self.gl = None              # gl_present.GLPresenter when an OpenGL window is open
+        self.gl_failed = os.environ.get("PANDORA_GL", "1") == "0"
+        pygame.init()
+        self._open_display()
+        self.closed = False
+        self.scan_queue = []
+        self.new_scans = []
+        self.shot_requested = False
+        self.grabbed = False
+        self.wasd = True            # F11 toggles: when on, W/A/S/D/Q/E drive the mouse
+        self.wasd_speed = 6         # game pixels per frame ("motion" method)
+        self.wasd_method = "position"   # F9 toggles "position" (joystick-like) / "motion"
+        self.wasd_reach = 0.6       # fraction of the half-range the cursor is pushed off-centre
+        self.sens = 1.25            # cursor sensitivity (F7 / F8)
+        self.look_sens = 2.5        # mouse-look sensitivity in movement mode (Shift+F7 / Shift+F8)
+        self.auto_move = True       # W/A/S/D switch to movement mode and back (F6 toggles)
+        self.move_down = set()
+        self.auto_entered = False
+        self.move_released_at = None
+        self.timed_scans = []       # (time, scancode) releases to send later
+        self.held = set()
+        self.frac = [0.0, 0.0]
+        self.slide_button = False
+        self.status = ""
+        self._caption()
+
+    def _caption(self):
+        mode = ("WASD walks (auto movement mode, F6)" if getattr(self, "auto_move", True) else "WASD (auto mode off, F6)") \
+            + (", Q/E turn" if self.wasd else "")
+        grab = "Ctrl+F10 releases mouse" if self.grabbed else "click to capture mouse"
+        filt = "smooth" if getattr(self, "smooth_filter", True) else "sharp"
+        pygame.display.set_caption(f"Pandora Directive  |  {mode}  |  cursor x{self.sens:.2f} (F7/F8) look x{getattr(self, 'look_sens', 2.5):.2f} (Shift+F7/F8)  |  "
+                                   f"Alt+Enter fullscreen, F5 {filt}  |  {grab}  |  {self.status}")
+
+    def set_status(self, text):
+        self.status = text
+        self._caption()
+
+    def _grab(self, on):
+        self.grabbed = on
+        pygame.event.set_grab(on)
+        pygame.mouse.set_visible(not on)
+        self._caption()
+
+    def _owns_cursor(self):
+        """Widescreen: the window moves its own cursor over the 854-wide canvas in
+        interactive mode; the game's cursor follows (see Widescreen.set_cursor)."""
+        return self.cw != 640 and self.ws.cursor_mode() and not self.in_movement_mode()
+
+    def _sync_cursor(self):
+        """Keep the canvas cursor on the game's cursor while the game moves it."""
+        if self.cw == 640:
+            return
+        if self._owns_cursor():
+            if self.cur is not None:        # taken over by the first mouse motion
+                self.ws.set_cursor(*self.cur)
+        else:
+            self.cur = None
+            self.ws.release_cursor()
+
+    def _move(self, dx, dy):
+        """Relative motion in window pixels -> game pixels, keeping fractional remainders."""
+        if self._owns_cursor():
+            if self.cur is None:
+                self.cur = list(map(float, self.ws.game_to_canvas(self.m.r16(0x2C0167), self.m.r16(0x2C0169))))
+            r = self._view_rect(self.cw, 480)
+            cx = self.cur[0] + dx * self.cw / max(r.w, 1) * self.sens
+            cy = self.cur[1] + dy * 480 / max(r.h, 1) * self.sens
+            cx = max(0.0, min(self.cw - 1.0, cx)); cy = max(0.0, min(479.0, cy))
+            if int(cx) != int(self.cur[0]) or int(cy) != int(self.cur[1]):
+                cx = float(self.ws.skip_gaps(int(cx), int(cy), dx))
+            self.cur = [cx, cy]
+            self.ws.set_cursor(cx, cy)
+            return
+        mouse = self.m.mouse
+        sw, sh = self._view_rect(640, 480).size     # motion relative to the visible picture
+        sw = sw * 640 // self.cw                    # the game's 640 columns, not the wide canvas
+        w = mouse["maxx"] - mouse["minx"] + 1     # map the window onto the driver's range
+        h = mouse["maxy"] - mouse["miny"] + 1
+        k = self.look_sens if self.in_movement_mode() else self.sens
+        self.frac[0] += dx * w / max(sw, 1) * k
+        self.frac[1] += dy * h / max(sh, 1) * k
+        ix, iy = int(self.frac[0]), int(self.frac[1])
+        self.frac[0] -= ix; self.frac[1] -= iy
+        if ix or iy:
+            self.m.mouse["move"](ix, iy)
+
+    def _button(self, bit, down):
+        mouse = self.m.mouse
+        if down:
+            mouse["buttons"] |= bit
+            mouse["presses"][{1: 0, 2: 1, 4: 2}[bit]] += 1
+        else:
+            mouse["buttons"] &= ~bit
+
+    # The game handles W/A/S/D itself in movement mode (verified by replay probes), so
+    # only Q/E are intercepted: they turn by synthesizing horizontal mouse motion.
+    WASD_KEYS = {pygame.K_q, pygame.K_e}
+
+    def _wasd_tick(self):
+        """Synthesize mouse motion for held movement keys (called once per frame).
+
+        Assumption to verify in play: in VR movement mode, moving the mouse up/down
+        walks forward/back, left/right turns, and moving with the left button held slides.
+        """
+        dx = self.wasd_speed * ((pygame.K_e in self.held) - (pygame.K_q in self.held))
+        if dx:
+            self.m.mouse["move"](dx, 0)
+
+    def _wasd_position(self):
+        """Joystick-style: hold the cursor off-centre while movement keys are held.
+
+        W/S put the cursor above/below centre, Q/E left/right of centre (turn),
+        A/D left/right of centre with the left button held (strafe). No motion
+        counters are touched, so the game's mouse-look does not react.
+        """
+        mouse = self.m.mouse
+        h = self.held
+        fwd = (pygame.K_w in h) - (pygame.K_s in h)
+        turn = (pygame.K_e in h) - (pygame.K_q in h)
+        strafe = (pygame.K_d in h) - (pygame.K_a in h)
+        active = bool(fwd or turn or strafe)
+        want_button = strafe != 0
+        if want_button != self.slide_button:
+            self._button(1, want_button)
+            self.slide_button = want_button
+        cx = (mouse["minx"] + mouse["maxx"]) // 2
+        cy = (mouse["miny"] + mouse["maxy"]) // 2
+        if active:
+            ox = int((turn or strafe) * (mouse["maxx"] - mouse["minx"]) * self.wasd_reach / 2)
+            oy = int(-fwd * (mouse["maxy"] - mouse["miny"]) * self.wasd_reach / 2)
+            mouse["x"] = mouse["fx"] = cx + ox
+            mouse["y"] = mouse["fy"] = cy + oy
+            self._was_active = True
+        elif getattr(self, "_was_active", False):
+            mouse["x"] = mouse["fx"] = cx       # key released: back to centre = stop
+            mouse["y"] = mouse["fy"] = cy
+            self._was_active = False
+
+    def _open_gl(self, fullscreen=False):
+        """OpenGL window, presented by gl_present (the whole picture built on the GPU)."""
+        if self.gl_failed or os.environ.get("SDL_VIDEODRIVER") == "dummy":
+            return False
+        try:
+            import gl_present
+            flags = pygame.OPENGL | pygame.DOUBLEBUF
+            flags |= pygame.FULLSCREEN if fullscreen else pygame.RESIZABLE
+            if os.environ.get("PANDORA_HIDDEN"):
+                flags |= pygame.HIDDEN
+            pygame.display.gl_set_attribute(pygame.GL_CONTEXT_MAJOR_VERSION, 3)
+            pygame.display.gl_set_attribute(pygame.GL_CONTEXT_MINOR_VERSION, 3)
+            pygame.display.gl_set_attribute(pygame.GL_CONTEXT_PROFILE_MASK, pygame.GL_CONTEXT_PROFILE_CORE)
+            if fullscreen:
+                sizes = pygame.display.get_desktop_sizes() if hasattr(pygame.display, "get_desktop_sizes") else []
+                size = sizes[0] if sizes else (0, 0)
+            else:
+                k = max(self.rs, self.scale)
+                size = (self.cw * k, 480 * k)
+                info = pygame.display.Info()
+                if info.current_w > 0 and (size[0] > info.current_w * 0.95 or size[1] > info.current_h * 0.9):
+                    f = min(info.current_w * 0.95 / size[0], info.current_h * 0.9 / size[1])
+                    size = (int(size[0] * f), int(size[1] * f))
+            self.screen = pygame.display.set_mode(size, flags)
+            pygame.display.set_gl_swap_interval(0) if hasattr(pygame.display, "set_gl_swap_interval") else None
+            self.gl = gl_present.GLPresenter()
+            return True
+        except Exception as e:
+            print(f"[window] OpenGL presentation unavailable ({e!r}); using the SDL renderer")
+            self.gl, self.gl_failed = None, True
+            return False
+
+    def _open_display(self, fullscreen=False):
+        """640x480 logical surface scaled by the GPU (SDL renderer), letterboxed to 4:3."""
+        if self._open_gl(fullscreen):
+            return
+        os.environ["SDL_RENDER_SCALE_QUALITY"] = "1" if self.smooth_filter else "0"
+        if self.gpu:
+            try:
+                flags = pygame.SCALED | (pygame.FULLSCREEN if fullscreen else pygame.RESIZABLE)
+                self.screen = pygame.display.set_mode((self.cw * self.rs, 480 * self.rs), flags)
+                return
+            except pygame.error:
+                self.gpu = False             # e.g. headless dummy driver
+        self.screen = pygame.display.set_mode((0, 0) if fullscreen else self.size,
+                                              pygame.FULLSCREEN if fullscreen else pygame.RESIZABLE)
+
+    def toggle_fullscreen(self):
+        self.fullscreen = not getattr(self, "fullscreen", False)
+        if self.gl is not None:
+            self.gl = None
+            self._open_display(self.fullscreen)
+            self._last_key = None
+        elif self.gpu:
+            try:
+                pygame.display.toggle_fullscreen()
+            except pygame.error:
+                self._open_display(self.fullscreen)
+        else:
+            self._open_display(self.fullscreen)
+        if self.fullscreen:
+            self._grab(True)
+        if self.gl is None:
+            self.screen.fill((0, 0, 0))
+
+    def toggle_filter(self):
+        self.smooth_filter = not self.smooth_filter
+        self._last_key = None
+        if self.gl is None:
+            self._open_display(getattr(self, "fullscreen", False))
+        self._caption()
+
+    def window_size(self):
+        """The real window size. With an OpenGL display pygame keeps reporting the size the
+        surface was first created with (e.g. after switching to fullscreen)."""
+        if self.gl is not None:
+            return pygame.display.get_window_size()
+        return self.screen.get_size()
+
+    def _view_rect(self, w, h):
+        """Largest rectangle with the canvas aspect ratio (4:3, or 16:9 widescreen) centred in the window."""
+        sw, sh = self.window_size()
+        aspect = self.cw / 480
+        if sw / max(sh, 1) > aspect:
+            vh = sh
+            vw = int(sh * aspect)
+        else:
+            vw = sw
+            vh = int(sw / aspect)
+        return pygame.Rect((sw - vw) // 2, (sh - vh) // 2, vw, vh)
+
+    def _release_all(self):
+        """Send key-up for every key the game may think is held (focus loss, Alt+F4)."""
+        for code in (0x38, 0x1D, 0x2A, 0x36):     # Alt, Ctrl, Shifts
+            self._scan(code | 0x80)
+        self.held.clear()
+
+    def _scan(self, code):
+        self.scan_queue.append(code)
+        self.new_scans.append(code)   # read and cleared by the recorder
+
+    def pump(self):
+        """Handle window events; update the mouse state the INT 33h handler reports."""
+        for e in pygame.event.get():
+            if e.type == pygame.QUIT:
+                self.closed = True
+            elif e.type == pygame.WINDOWFOCUSLOST:
+                self._release_all()
+                if self.grabbed:
+                    self._grab(False)
+            elif e.type == pygame.MOUSEMOTION:
+                if self.grabbed:
+                    self._move(*e.rel)
+            elif e.type in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP):
+                if not self.grabbed:
+                    if e.type == pygame.MOUSEBUTTONDOWN:
+                        self._grab(True)   # first click only captures the mouse
+                    continue
+                bit = {1: 1, 3: 2, 2: 4}.get(e.button, 0)
+                if bit:
+                    self._button(bit, e.type == pygame.MOUSEBUTTONDOWN)
+            elif e.type in (pygame.KEYDOWN, pygame.KEYUP):
+                down = e.type == pygame.KEYDOWN
+                if down and e.key == pygame.K_RETURN and (e.mod & pygame.KMOD_ALT):
+                    self._scan(0xB8)              # the game already saw Alt go down: release it
+                    self.toggle_fullscreen()
+                    continue
+                if e.key == pygame.K_F4 and (e.mod & pygame.KMOD_ALT):
+                    self._release_all()      # Alt+F4 closes the window, not a game key
+                    self.closed = True
+                    continue
+                if down and e.key == pygame.K_F12:
+                    self.shot_requested = True; continue
+                if down and e.key == pygame.K_F5:
+                    self.toggle_filter(); continue
+                if down and e.key == pygame.K_F3:
+                    self.story_on = not self.story_on; continue
+                if down and e.key == pygame.K_F9:
+                    if self.ws and self.ws_toggle_ok:
+                        self.ws.set_enabled(not self.ws.enabled)
+                        self.set_status("widescreen " + ("on" if self.ws.enabled else "off"))
+                    continue
+                if down and e.key == pygame.K_F6:
+                    self.auto_move = not self.auto_move
+                    self._caption(); continue
+                if down and e.key in (pygame.K_F7, pygame.K_F8):
+                    f = 1.25 if e.key == pygame.K_F8 else 1 / 1.25
+                    if e.mod & pygame.KMOD_SHIFT:
+                        self.look_sens = max(0.25, min(12.0, self.look_sens * f))
+                    else:
+                        self.sens = max(0.25, min(8.0, self.sens * f))
+                    self._caption(); continue
+                if down and e.key == pygame.K_F11:
+                    self.wasd = not self.wasd; self.held.clear(); self._caption(); continue
+                if down and e.key == pygame.K_F10 and (e.mod & pygame.KMOD_CTRL):
+                    self._grab(False); continue
+                if self.wasd and e.key in self.WASD_KEYS:
+                    (self.held.add if down else self.held.discard)(e.key)
+                    continue
+                code = SCANCODES.get(e.key)
+                if code is None:
+                    continue
+                if e.key in self.MOVE_KEYS:
+                    if down:
+                        self.move_down.add(e.key)
+                        if self.auto_move and not self.in_movement_mode():
+                            # Space alone first (the game ignores it while W is held),
+                            # then the movement key once the mode has switched.
+                            self.tap_space(True)
+                            self.auto_entered = True
+                    else:
+                        self.move_down.discard(e.key)
+                        if not self.move_down:
+                            self.move_released_at = time.perf_counter()
+                    if self.timed_scans:              # keep order behind the pending Space tap
+                        t_last = self.timed_scans[-1][0]
+                        self.timed_scans.append((max(t_last, time.perf_counter() + 0.25) + 0.01,
+                                                 code | (0 if down else 0x80)))
+                        continue
+                if e.key in EXTENDED:
+                    self._scan(0xE0)
+                self._scan(code | (0 if down else 0x80))
+        self._sync_cursor()
+        if self.wasd:
+            self._wasd_tick()
+        now_t = time.perf_counter()
+        while self.timed_scans and self.timed_scans[0][0] <= now_t:
+            self._scan(self.timed_scans.pop(0)[1])
+        # back to interactive mode shortly after the last movement key is released
+        if (self.auto_entered and not self.move_down and self.move_released_at
+                and time.perf_counter() - self.move_released_at > 0.3):
+            self.move_released_at = None
+            self.auto_entered = False
+            if self.in_movement_mode():
+                self.tap_space(False)                          # Space: back to interactive
+
+    def tap_space(self, to_movement):
+        """Press Space and release it 100 ms later (the game checks keys that are held),
+        queued behind any pending tap. Remembers the mode asked for: the game's flag only
+        shows the switch some time later, and deciding from it meanwhile misfires
+        (a second key toggling straight back, or a key sent in the wrong mode)."""
+        now = time.perf_counter()
+        t = max(now, self.timed_scans[-1][0] + 0.15) if self.timed_scans else now
+        if t <= now:
+            self._scan(0x39)
+        else:
+            self.timed_scans.append((t, 0x39))
+        self.timed_scans.append((t + 0.1, 0xB9))
+        self.mode_request = (to_movement, t)
+
+    MOVE_KEYS = {pygame.K_w, pygame.K_a, pygame.K_s, pygame.K_d}
+    # 0x2C015F (used before) is the cursor-hide counter: it is also 1 for a moment whenever
+    # the game hides the cursor to draw. 0x2C0160 is 1 in interactive mode, 0 in movement.
+    INTERACTIVE_FLAG = 0x2C0160
+
+    def in_movement_mode(self):
+        """The mode we asked for with our last Space tap until the game shows it (or 1 s),
+        else the game's flag. The flag also drops to 0 for a moment while the game redraws
+        its cursor: only call it movement mode once it stayed 0 for 0.3 s."""
+        now = time.perf_counter()
+        flag = self.m.r8(self.INTERACTIVE_FLAG)
+        if flag:
+            self._last_interactive = now
+        game_move = now - getattr(self, "_last_interactive", 0.0) > 0.3
+        req = getattr(self, "mode_request", None)
+        if req is not None:
+            want, t = req
+            if now < t + 0.05 or (game_move != want and now - t < 1.0):
+                return want                     # sent (or about to be): not visible yet
+            self.mode_request = None
+        return game_move
+
+    def present(self):
+        v = self.m.video
+        if v.vesa_mode is None and v.mode != 0x13:
+            return
+        off = v.bank * 0x10000
+        v.vram[off:off + 0x10000] = self.m.read(0xA0000, 0x10000)
+        if v.vesa_mode is not None:
+            w, h = v.width, v.height
+            # last completed 3D frame while frames are coming in, else live video memory
+            snap = v.svga_snapshot
+            if snap is not None and self.m.clock() - getattr(v, "svga_snap_time", -1) < 0.1:
+                pixels = snap
+            else:
+                pixels = bytes(v.vram[:w * h])
+        else:
+            w, h = 320, 200
+            # last completed 3D frame if the renderer is running, else live memory
+            snap = getattr(v, "frame_snapshot", None)
+            pixels = snap if snap is not None else self.m.read(0xA0000, w * h)
+        if self.cw != 640:
+            import numpy as np
+            # nothing changed since the last present: keep the picture (composing is costly)
+            key = (pixels if v.vesa_mode is None else bytes(v.vram[:640 * 480]), self.ws.copies,
+                   self.ws.cursor_canvas, self.ws.active, self.story_on,
+                   self.story.state()["points"] if self.story_on else 0, len(self.story.menu()) if self.story_on else 0,
+                   bytes(v.palette), self.window_size())
+            if key == getattr(self, "_last_key", None):
+                return
+            self._last_key = key
+            if v.vesa_mode is not None:
+                if self.ws.active:
+                    pixels = bytes(v.vram[:640 * 480])      # the wide frame is already complete
+                scr = np.frombuffer(pixels, dtype=np.uint8)[:640 * 480].reshape(h, w)
+                if (w, h) != (640, 480):
+                    scr = scr[np.arange(480) * h // 480][:, np.arange(640) * w // 640]
+            else:
+                scr = np.frombuffer(pixels, dtype=np.uint8).reshape(200, 320)
+                scr = scr[np.arange(480) * 200 // 480][:, np.arange(640) // 2]
+            canvas = self.ws.compose(np.ascontiguousarray(scr))
+            pixels, (w, h) = canvas.tobytes(), (canvas.shape[1], canvas.shape[0])
+        if self.gl is not None:
+            import numpy as np
+            if self.cw == 640:                       # 4:3: the screen itself is the canvas
+                canvas = np.frombuffer(pixels, dtype=np.uint8)[:w * h].reshape(h, w)
+            self._present_gl(canvas, v)
+            return
+        surf = pygame.image.frombuffer(pixels, (w, h), "P")
+        pal = bytes(v.palette)
+        if pal != getattr(self, "_pal_key", None):
+            self._pal_key = pal
+            self._pal = [(min(255, pal[i] * 4 + (pal[i] >> 4)), min(255, pal[i + 1] * 4 + (pal[i + 1] >> 4)),
+                          min(255, pal[i + 2] * 4 + (pal[i + 2] >> 4))) for i in range(0, 768, 3)]
+        surf.set_palette(self._pal)
+        if self.rs > 1 and self.cw != 640 and v.vesa_mode is not None:
+            surf = self._hi_canvas(surf, canvas)
+        if self.story_on and v.vesa_mode is not None:
+            surf = surf.convert()
+            self._draw_story(surf)
+        r = self._view_rect(w, h)
+        w, h = surf.get_size()
+        if (w, h) == r.size:
+            self.screen.blit(surf, r.topleft)       # GPU mode: 640x480 straight through
+        else:
+            self.screen.blit(pygame.transform.scale(surf, r.size), r.topleft)
+        pygame.display.flip()
+
+    def _present_gl(self, canvas, v):
+        S = self.rs if (self.rs > 1 and self.cw != 640 and v.vesa_mode is not None) else 1
+        pane = None
+        if S > 1:
+            info = self.ws.hi_pane(canvas)
+            if info is not None:
+                px, py, pw, ph, _over = info
+                pane = dict(rect=(px, py, pw, ph), frame1x=self.ws.frame, big=self.ws.big, S=S)
+        H, W = canvas.shape
+        out = (W * S, H * S)
+        story = key = None
+        if self.story_on and v.vesa_mode is not None:
+            key = (repr(self.story.state()), repr(self.story.menu()), out, self.cw)
+            if key != getattr(self, "_story_key", None) or getattr(self, "_story_surf", None) is None:
+                surf = pygame.Surface(out, pygame.SRCALPHA)
+                surf.fill((0, 0, 0, 0))
+                self._draw_story(surf)
+                self._story_surf, self._story_key = surf, key
+            story = self._story_surf
+        aspect = self.cw / 480                        # 4:3 or 16:9, also for 320x200 screens
+        with self.gl.ctx:
+            self.gl.present(self.window_size(), canvas, bytes(v.palette), pane=pane, story=story,
+                            story_key=key, out_scale=S, aspect=aspect, smooth=self.smooth_filter)
+        pygame.display.flip()
+
+    def snapshot(self):
+        """What the window shows (composed frame, before letterboxing) as a pygame surface."""
+        if self.gl is not None:
+            with self.gl.ctx:
+                return self.gl.snapshot()
+        return pygame.display.get_surface()
+
+    def _hi_canvas(self, surf, canvas):
+        """Render scale > 1: the UI canvas scaled up, the full-resolution 3D frame in the
+        pane, and the game's overlays (cursor, text) on top with their own pixels."""
+        import numpy as np
+        S = self.rs
+        hi = pygame.transform.scale(surf, (surf.get_width() * S, surf.get_height() * S)).convert()
+        info = self.ws.hi_pane(canvas)
+        if info is None:
+            return hi
+        px, py, pw, ph, over = info
+        big = self.ws.big
+        bs = pygame.image.frombuffer(big.tobytes(), (big.shape[1], big.shape[0]), "P")
+        bs.set_palette(self._pal)
+        hi.blit(bs, (px * S, py * S))
+        ys, xs = np.nonzero(over)
+        if len(ys):
+            y0, y1, x0, x1 = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
+            reg = canvas[py + y0:py + y1, px + x0:px + x1]
+            if not hasattr(self, "_pal_np") or self._pal_np_key is not self._pal:
+                self._pal_np = np.array(self._pal, dtype=np.uint8)
+                self._pal_np_key = self._pal
+            rgb = self._pal_np[reg]
+            a = over[y0:y1, x0:x1].astype(np.uint8) * 255
+            o = pygame.Surface((x1 - x0, y1 - y0), pygame.SRCALPHA)
+            pygame.surfarray.pixels3d(o)[:] = rgb.transpose(1, 0, 2)
+            pygame.surfarray.pixels_alpha(o)[:] = a.T
+            hi.blit(pygame.transform.scale(o, ((x1 - x0) * S, (y1 - y0) * S)), ((px + x0) * S, (py + y0) * S))
+        return hi
+
+    def _draw_story(self, surf):
+        """Good guy points / path tally top right; path and points badges on dialogue options."""
+        k = surf.get_width() // (self.cw if self.cw else 640) or 1   # canvas scale
+        if getattr(self, "_font_k", None) != k:
+            pygame.font.init()
+            self._font = pygame.font.SysFont("arial", 12 * k, bold=True)
+            self._font_k = k
+        f = self._font
+        st = self.story.state()
+        lines = [(f"Good guy points: {st['points']}", (120, 230, 120)),
+                 (f"A flag {st['A']}   C flag {st['C']}", (200, 200, 200)),
+                 (f"Path if it ended now: {st['path']}", (255, 210, 90))]
+        wmax = max(f.size(t)[0] for t, _ in lines)
+        x0 = surf.get_width() - wmax - 10 * k
+        box = pygame.Surface((wmax + 8 * k, 16 * k * len(lines) + 4 * k), pygame.SRCALPHA)
+        box.fill((0, 0, 0, 170))
+        surf.blit(box, (x0 - 4 * k, 2 * k))
+        for i, (t, col) in enumerate(lines):
+            surf.blit(f.render(t, True, col), (x0, 4 * k + 16 * k * i))
+        colors = {"a": (90, 200, 255), "b": (230, 230, 230), "c": (255, 110, 110)}
+        for slot, gx, gy, letters, pts, summary in self.story.menu():
+            parts = []
+            for ch in letters:
+                if ch in colors:
+                    parts.append((ch.upper(), colors[ch]))
+                elif ch == "*":
+                    parts.append(("?", (200, 200, 120)))
+            if pts:
+                parts.append((f"+{pts}", (120, 230, 120)))
+            x, y = (630, gy) if self.cw == 640 else self.ws.game_to_canvas(630, gy)
+            x, y = x * k, y * k
+            width = sum(f.size(t)[0] + 3 * k for t, _ in parts) + 4 * k
+            bg = pygame.Surface((width, 15 * k), pygame.SRCALPHA)
+            bg.fill((0, 0, 0, 200))
+            surf.blit(bg, (x - width, y - k))
+            cx = x - width + 3 * k
+            for t, col in parts:
+                surf.blit(f.render(t, True, col), (cx, y - k))
+                cx += f.size(t)[0] + 3 * k
+
+    def close(self):
+        pygame.quit()

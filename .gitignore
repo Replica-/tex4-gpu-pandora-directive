@@ -1,0 +1,11 @@
+# game data, saves, logs, captures (made at run time; never part of the repository)
+run/
+# build output
+dist/
+build/
+*.spec
+# Python
+__pycache__/
+*.pyc
+# local scratch
+src/x

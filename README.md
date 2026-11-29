@@ -1,0 +1,127 @@
+# Tex Murphy: The Pandora Directive — GPU / widescreen wrapper
+
+Runs *The Pandora Directive* (1996, DOS) natively on Windows 10/11 without DOSBox, and
+redraws its 3D world on the GPU at 2×–4× resolution in 16:9 widescreen.
+
+The game's own `TEX4.EXE` runs in an x86 emulator (Unicorn) with DOS, DPMI, VESA, Sound
+Blaster 16 and MPU-401 emulation. The 3D renderer is intercepted at the point where the
+game hands each visible surface to its polygon fillers, and the same surfaces are drawn
+by OpenGL instead: sharper, perspective-correct, from the game's full-resolution textures.
+
+**You need your own copy of the game** (e.g. the Steam release). No game files are
+included in this repository.
+
+![Widescreen, GPU renderer at 2x](docs/screenshots/widescreen-gpu-2x.jpg)
+
+## Features
+
+- **No DOSBox.** The game runs in an emulator built for it; writes go to an overlay
+  folder, so the installed game is never modified.
+- **GPU renderer** (`--gpu 2`, `3` or `4`). Every wall, floor, object and sprite the game
+  draws is captured from its draw list (screen-space polygons, textures, painter's order)
+  and rasterised with OpenGL at the chosen scale: perspective-correct texturing, no
+  fixed-point wobble. The game's textures carry more detail than its 1× output shows.
+  `--gpu-only` also switches off the game's own polygon fillers, which makes it faster.
+  Checked against the game's own frames in 55 of its 58 3D rooms.
+- **Widescreen 16:9.** The 3D view is rendered wider (Hor+, wider field of view), and the
+  panel, verb bar and message box are laid out around it. Objects in the side strips can
+  be clicked. Full-screen menus (travel map, configuration, credits) are shown whole.
+- **Window drawn on the GPU.** The frame is composed, scaled and letterboxed in a shader.
+  F5 switches smooth or sharp scaling; Alt+Enter toggles fullscreen.
+- **Sound and music.** Sound Blaster 16 digital audio and General MIDI music through the
+  Windows MIDI mapper.
+- **Better controls.** W/A/S/D walk (switching to movement mode and back automatically),
+  mouse-look with its own sensitivity, smoothed mouse.
+- **Story overlay** (F3). Good-guy points, path flags and "the ending if it ended now";
+  dialogue answers that change the story get a badge (A / B / C path, +N points).
+- **Portable EXE.** `Pandora.exe` finds the Steam installation itself (all Steam
+  libraries) or asks for the game folder once, and keeps everything it writes in a
+  `run` folder next to itself.
+
+| | |
+|---|---|
+| ![Movement mode](docs/screenshots/movement-mode.jpg) | ![Warehouse](docs/screenshots/warehouse.jpg) |
+| Movement mode, GPU 2× | Another room, GPU 2× |
+| ![Travel map](docs/screenshots/travel-map.jpg) | ![1x vs GPU 4x](docs/screenshots/detail-1x-vs-gpu-4x.jpg) |
+| Full-screen menus stay whole in widescreen | Game's own 1× (left) vs GPU 4× (right) |
+
+## Running
+
+**Packaged:** build it (below), then run `dist\Pandora\Pandora.exe`. The first start
+finds the game or asks for its folder (the one with `TEX4.EXE`, for Steam
+`...\steamapps\common\Tex Murphy 4\TEX4`); the choice is saved in `run\settings.json`.
+Arguments are passed to `run.py`, e.g. `Pandora.exe --gpu 4 --gpu-only` or
+`Pandora.exe --game "E:\Games\TEX4"`.
+
+**From source** (Python 3.12, 64-bit):
+
+```powershell
+pip install unicorn capstone numpy numba pygame moderngl sounddevice
+python src\run.py --window --scale 1 --gpu 2 --gpu-only
+```
+
+`play.cmd` (the game's own renderer), `play-hd.cmd` (game renderer at 2×) and
+`play-gpu.cmd` (GPU renderer) start common setups.
+
+### Controls added by the wrapper
+
+| Key | |
+|---|---|
+| W / A / S / D | walk (movement mode is entered and left automatically; F6 toggles that) |
+| Q / E | turn |
+| mouse | click the window to capture, Ctrl+F10 releases; F7/F8 cursor speed, Shift+F7/F8 mouse-look speed |
+| Alt+Enter | fullscreen |
+| F5 | smooth / sharp scaling |
+| F9 | widescreen on / off |
+| F3 | story overlay on / off |
+| F12 | screenshot (`run\shots`) |
+
+### Options
+
+| Option | |
+|---|---|
+| `--gpu 2/3/4` | GPU renderer at that scale (needs widescreen) |
+| `--gpu-only` | with `--gpu`: skip the game's own polygon fillers |
+| `--render-scale 2/3` | the game's own renderer at 2×/3× (slower; no GPU needed) |
+| `--widescreen off` | original 4:3 layout |
+| `--game DIR` | the game folder (saved for next time) |
+| `--record NAME` / `--replay NAME` | deterministic input recording and replay |
+| `--capture-draws N` | save N frames of the 3D draw list for offline work (`src\gpu_compare.py`) |
+
+Set `PANDORA_GL=0` to present with the SDL renderer instead of OpenGL.
+
+## Building the EXE
+
+```powershell
+pip install pyinstaller
+.\build_exe.cmd
+```
+
+The result is the folder `dist\Pandora` (about 256 MB: Python, numba, Unicorn and OpenGL
+inside). `build_exe.cmd` also copies in the current Visual C++ runtime and turns off
+Control Flow Guard for `Pandora.exe` (with it on, Windows kills Unicorn's `longjmp`).
+It uses `python` from PATH; set `PYTHON` to use another interpreter.
+
+## How it works
+
+- `src/machine.py`, `dos.py`, `dpmi.py`, `bios.py`, `sound.py`: the emulated PC (one
+  numpy-backed guest memory, INT handlers in Python, interrupts injected at
+  instruction-count slices so recordings replay exactly).
+- `src/native*.py`: the game's hottest software-renderer loops (wall columns, floor spans,
+  polygon fillers) reimplemented in numba, validated bit-exact against the original code.
+- `src/draw_capture.py`: traps the game's per-face draw call and the end of its draw loop.
+- `src/gpu_render.py`, `gpu_live.py`: OpenGL rasteriser for the captured faces
+  (affine / perspective polygons, column-major walls and floors, sprites, colour-remap
+  shadows, flat fills).
+- `src/widescreen.py`: wider 3D view, widescreen layout, cursor mapping.
+- `src/gl_present.py`, `window.py`: the window, input, GPU composition.
+- `src/gamepath.py`, `pandora_main.py`: game folder detection and the EXE entry point.
+- `notes/loader-status.md`: the reverse-engineering notes (memory map, renderer
+  internals, everything found on the way).
+
+Headless self-test: `selftest.cmd` (boot, room route, click and walk, sound, determinism).
+
+## Legal
+
+This project contains no part of the game. *The Pandora Directive* is © Access Software;
+buy it (e.g. on Steam) to play.
