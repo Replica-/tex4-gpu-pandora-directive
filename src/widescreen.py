@@ -503,12 +503,61 @@ class Widescreen:
         else:
             cx, cy = self.game_to_canvas(self.m.r16(CUR_X), self.m.r16(CUR_Y))
         lx, ly = cx - px, cy - y
+        spr = self.cursor_sprite()
+        if spr is not None:
+            # the game's own record of the cursor: only the sprite's pixels are overlay,
+            # whatever the screen under it holds (with the game's fillers off, the screen
+            # around the cursor can be leftover pixels: a box of noise or stale stripes)
+            (ox, oy), fg, mask = spr
+            x0, y0 = lx + ox, ly + oy
+            xa, ya = max(0, x0), max(0, y0)
+            xb, yb = min(ref.shape[1], x0 + fg.shape[1]), min(ref.shape[0], y0 + fg.shape[0])
+            if xa < xb and ya < yb:
+                sub = (slice(ya - y0, yb - y0), slice(xa - x0, xb - x0))
+                mk, pix = mask[sub], fg[sub]
+                dst = region[ya:yb, xa:xb]
+                dst[mk] = pix[mk]                     # the sprite itself, from the game's buffer
+                ref[ya:yb, xa:xb][mk] = pix[mk] ^ 1   # ... and marked as overlay
+            return ref
         lo, hi = SPRITE
         x0, x1 = max(0, lx + lo), min(ref.shape[1], lx + hi)
         y0, y1 = max(0, ly + lo), min(ref.shape[0], ly + hi)
         if x0 < x1 and y0 < y1:
             ref[y0:y1, x0:x1] = f[y0:y1, x0:x1]       # ... except around the cursor
         return ref
+
+    # The game's cursor (obj1+0x42B70 and around): the screen rectangle under it is saved to
+    # CSR_BG (obj1+0x42BC3), copied to CSR_FG with the sprite drawn in, and CSR_FG is
+    # written to the screen. Rectangle: CSR_W x CSR_H at screen (CSR_X, CSR_Y).
+    CSR_BG, CSR_FG, CSR_MAX = 0x2E638C, 0x2E6C7C, 0x8F0
+    CSR_W, CSR_H, CSR_Y, CSR_X = 0x2E7B4E, 0x2E7B64, 0x2E7B68, 0x2E7B6A
+    CSR_SHOWN = 0x2C0160               # 1 in interactive mode (the cursor is drawn)
+
+    def cursor_sprite(self):
+        """-> ((x, y) of the cursor rectangle relative to the cursor position, sprite pixels
+        (h, w), mask of the sprite's own pixels) from the game's cursor buffers, or None."""
+        m = self.m
+        import time
+        now = time.perf_counter()
+        if m.r8(self.CSR_SHOWN):
+            self._csr_seen = now
+        hidden = now - getattr(self, "_csr_seen", -1.0) > 0.3   # the flag also blinks to 0 on redraws
+        w, h = m.r16(self.CSR_W), m.r16(self.CSR_H)
+        if not (0 < w <= 64 and 0 < h <= 64 and w * h <= self.CSR_MAX):
+            return None
+        bg = m.mem[self.CSR_BG:self.CSR_BG + w * h].reshape(h, w)
+        fg = m.mem[self.CSR_FG:self.CSR_FG + w * h].reshape(h, w)
+        mask = fg != bg                    # all False: drawn without visible pixels
+        if hidden:
+            mask = np.zeros_like(mask)     # movement mode: no cursor on screen
+        rx, ry = m.r16(self.CSR_X) - m.r16(CUR_X), m.r16(self.CSR_Y) - m.r16(CUR_Y)
+        if -64 < rx <= 0 and -64 < ry <= 0:
+            self._csr_off = (rx, ry)
+        else:
+            # the cursor has moved since the game drew it: keep the sprite's last offset
+            # from the cursor position (the hotspot, and any clipping at the screen edge)
+            rx, ry = getattr(self, "_csr_off", (0, 0))
+        return (rx, ry), fg.copy(), mask
 
     def hi_pane(self, c):
         """For a composed base canvas c: (pane x, y, w, h in canvas px, overlay mask) when the

@@ -234,6 +234,8 @@ class GameWindow:
                 if info.current_w > 0 and (size[0] > info.current_w * 0.95 or size[1] > info.current_h * 0.9):
                     f = min(info.current_w * 0.95 / size[0], info.current_h * 0.9 / size[1])
                     size = (int(size[0] * f), int(size[1] * f))
+            if os.environ.get("PANDORA_HIDDEN"):     # test runs: a real GL window, never shown
+                flags |= pygame.HIDDEN
             self.screen = pygame.display.set_mode(size, flags)
             pygame.display.set_gl_swap_interval(0) if hasattr(pygame.display, "set_gl_swap_interval") else None
             self.gl = gl_present.GLPresenter()
@@ -644,6 +646,8 @@ class GameWindow:
                 px, py, pw, ph, _over = info
                 pane = dict(rect=(px, py, pw, ph), frame1x=self.ws.pane_reference(canvas),
                             big=self.ws.big, S=S)
+                if os.environ.get("PANDORA_CURSOR_WATCH"):
+                    self._cursor_watch(canvas, pane)
         H, W = canvas.shape
         out = (W * S, H * S)
         story = key = None
@@ -662,6 +666,58 @@ class GameWindow:
             self.gl.present(self.window_size(), canvas, bytes(v.palette), pane=pane, story=story,
                             story_key=key, out_scale=S, aspect=aspect, smooth=self.smooth_filter)
         pygame.display.flip()
+        if getattr(self, "_cw_pending", None):
+            pygame.image.save(self.snapshot(), self._cw_pending)
+            self._cw_pending = None
+
+    def _cursor_watch(self, canvas, pane):
+        """Debug (PANDORA_CURSOR_WATCH=1): log and save a window shot when the overlay taken
+        from the game's screen is large or striped (every other row) - the 'broken cursor'."""
+        import numpy as np
+        px, py, pw, ph = pane["rect"]
+        over = canvas[py:py + ph, px:px + pw] != pane["frame1x"]
+        n = int(over.sum())
+        st = self.__dict__.setdefault("_cw", {"shots": 0, "frames": 0, "last": 0.0, "max": 0})
+        st["frames"] += 1
+        st["max"] = max(st["max"], n)
+        spr = self.ws.cursor_sprite()
+        st["spr"] = st.get("spr", 0) + (spr is not None)
+        if spr is not None and not spr[2].any() and self.m.r8(self.INTERACTIVE_FLAG):
+            st["empty"] = st.get("empty", 0) + 1
+            if st["empty"] <= 10:
+                self.m.log(f"[cursorwatch] interactive but no sprite pixels: rect "
+                           f"{self.m.r16(0x2E7B4E)}x{self.m.r16(0x2E7B64)} at {self.m.r16(0x2E7B6A)},{self.m.r16(0x2E7B68)} "
+                           f"cursor {self.m.r16(0x2C0167)},{self.m.r16(0x2C0169)} hide {self.m.r8(0x2C015F)}")
+        if spr is None and n and self.m.r8(self.INTERACTIVE_FLAG):
+            st["fb"] = st.get("fb", 0) + 1
+            if st["fb"] <= 5:
+                self.m.log(f"[cursorwatch] fallback with overlay {n} px in interactive mode: "
+                           f"w={self.m.r16(0x2E7B4E)} h={self.m.r16(0x2E7B64)}")
+        now0 = time.perf_counter()
+        if now0 - st.get("sum_t", 0.0) > 5.0:
+            st["sum_t"] = now0
+            self.m.log(f"[cursorwatch] {st['frames']} frames, sprite from game buffers in {st['spr']}, "
+                       f"max overlay {st['max']} px, sprite now "
+                       f"{None if spr is None else (spr[0], spr[1].shape, int(spr[2].sum()))}")
+            st.update(frames=0, spr=0, max=0)
+        if n < 200:
+            return
+        rows = over.sum(axis=1)
+        ys = np.nonzero(rows)[0]
+        y0, y1 = ys.min(), ys.max() + 1
+        r = rows[y0:y1]
+        even, odd = int(r[0::2].sum()), int(r[1::2].sum())
+        striped = min(even, odd) < 0.35 * max(even, odd) and (y1 - y0) >= 8
+        xs = np.nonzero(over.sum(axis=0))[0]
+        now = time.perf_counter()
+        if (striped or n > 1500) and now - st["last"] > 2.0 and st["shots"] < 40:
+            st["last"] = now
+            st["shots"] += 1
+            name = os.path.join(os.environ.get("PANDORA_CURSOR_WATCH_DIR", "."), f"cw_{st['shots']:02d}.png")
+            self.m.log(f"[cursorwatch] {'STRIPED' if striped else 'LARGE'} overlay {n} px, box x {xs.min()}-{xs.max()} "
+                       f"y {y0}-{y1 - 1}, even/odd rows {even}/{odd}, cursor_canvas={self.ws.cursor_canvas}, "
+                       f"interactive={self.m.r8(self.INTERACTIVE_FLAG)} -> {name}")
+            self._cw_pending = name
 
     def snapshot(self):
         """What the window shows (composed frame, before letterboxing) as a pygame surface."""
