@@ -119,9 +119,13 @@ class GpuRenderer:
                 self.fbo.release()
                 self.rb.release()
                 self.rb_col.release()
+                self.idx_fbo.release()
             self.rb = self.ctx.renderbuffer((w, h), components=1, dtype="u1")       # indices
             self.rb_col = self.ctx.renderbuffer((w, h), components=4, dtype="f1")   # colour
             self.fbo = self.ctx.framebuffer(color_attachments=[self.rb, self.rb_col])
+            # the index image alone: the source of the screen copy for colour remaps (a blit
+            # needs the same number of attachments on both sides)
+            self.idx_fbo = self.ctx.framebuffer(color_attachments=[self.rb])
             self.size = (w, h)
         return self.fbo
 
@@ -293,7 +297,7 @@ class GpuRenderer:
                     self.screen = ctx.texture((W, H), 1, dtype="u1")
                     self.screen.filter = (moderngl.NEAREST, moderngl.NEAREST)
                     self.screen_fbo = ctx.framebuffer(color_attachments=[self.screen])
-                ctx.copy_framebuffer(self.screen_fbo, fbo)     # integer formats: fbo -> fbo blit
+                ctx.copy_framebuffer(self.screen_fbo, self.idx_fbo)   # integer formats: fbo -> fbo blit
                 self.screen.use(1)
                 self.prog["screen"].value = 1
                 fbo.use()

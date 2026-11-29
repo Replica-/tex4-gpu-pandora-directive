@@ -41,6 +41,20 @@ def rooms_available():
     return sorted(int(m[1]) for f in os.listdir(GAME_DIR) if (m := re.match(r"R(\d+)VR\.AP$", f, re.I)))
 
 
+LIVE = False      # --live: the default play setup (GPU renderer, widescreen), no capture
+
+
+def live_route():
+    """ROUTE with window screenshots (what the player sees) instead of screen dumps."""
+    out = []
+    for st in ROUTE:
+        if "shot" in st:
+            out.append({"winshot": os.path.join(RUN, "shots", f"live_TAG_{st['shot']}.png")})
+        else:
+            out.append(st)
+    return out
+
+
 def start(n):
     ov = os.path.join(RUN, "ov_rooms", f"r{n:02d}")
     shutil.rmtree(ov, ignore_errors=True)
@@ -52,6 +66,15 @@ def start(n):
     tag = f"room{n:02d}"
     shutil.rmtree(os.path.join(RUN, f"draws_{tag}"), ignore_errors=True)
     out = open(os.path.join(RUN, "probes", f"{tag}.out"), "w")
+    if LIVE:
+        route = os.path.join(RUN, "probes", f"rooms_live_{tag}.json")
+        with open(route, "w") as f:
+            json.dump(json.loads(json.dumps(live_route()).replace("TAG", tag)), f)
+        env = dict(os.environ, PANDORA_HIDDEN="1")
+        env.pop("SDL_VIDEODRIVER", None)
+        return subprocess.Popen([sys.executable, "run.py", "--window", "--seconds", str(SECONDS), "--overlay", ov,
+                                 "--then", route, "--then-at", "25", "--tag", tag],
+                                cwd=SRC, stdout=out, stderr=subprocess.STDOUT, env=env)
     env = dict(os.environ, SDL_VIDEODRIVER="dummy")
     return subprocess.Popen([sys.executable, "run.py", "--window", "--widescreen", "off", "--seconds", str(SECONDS),
                              "--overlay", ov, "--then", os.path.join(RUN, "probes", "rooms_route.json"),
@@ -71,6 +94,14 @@ def visit(rooms, jobs, talk=0):
         p.wait()
         txt = open(os.path.join(RUN, "probes", f"room{n:02d}.out"), errors="replace").read()
         m = re.search(r"stopped after [\d.]+s: (.*)", txt)
+        if LIVE:
+            log = os.path.join(RUN, f"log_room{n:02d}.txt")
+            lt = open(log, errors="replace").read() if os.path.exists(log) else ""
+            errs = lt.count("[gpu] render error")
+            fps = [float(x) for x in re.findall(r"\[gpu\] ([\d.]+) fps", lt)]
+            print(f"room {n:2d}: {m[1] if m else 'no result'}; GPU errors {errs}; "
+                  f"GPU fps max {max(fps) if fps else 0:.0f}" + ("  <-- ERRORS" if errs else ""), flush=True)
+            continue
         nf = len(glob.glob(os.path.join(RUN, f"draws_room{n:02d}", "*.pkl")))
         print(f"room {n:2d}: {m[1] if m else 'no result'}; {nf} frames captured", flush=True)
 
@@ -120,7 +151,11 @@ def main():
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--report", action="store_true")
     ap.add_argument("--talk", type=int, default=0, metavar="N", help="first pick the first answer N times (opening conversations)")
+    ap.add_argument("--live", action="store_true",
+                    help="play setup (GPU renderer, widescreen, hidden window): report GPU errors, window screenshots")
     a = ap.parse_args()
+    global LIVE
+    LIVE = a.live
     rooms = a.rooms or rooms_available()
     if a.report:
         report(rooms)

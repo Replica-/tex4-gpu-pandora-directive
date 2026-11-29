@@ -138,10 +138,18 @@ class DrawCapture:
         if self.sink is not None:
             try:
                 self.sink(frame, self.view())
+                self.sink_errors = 0
             except Exception as e:                       # never take the game down
-                import traceback
-                self.log(f"[gpu] render error: {e!r}\n{traceback.format_exc()}")
-                self.sink = None
+                # skip this frame; only a run of failures in a row switches the GPU path off
+                # (one bad frame used to stop it for good, leaving the last picture up)
+                self.sink_errors = getattr(self, "sink_errors", 0) + 1
+                self.errors_logged = getattr(self, "errors_logged", 0) + 1
+                if self.errors_logged <= 5:
+                    import traceback
+                    self.log(f"[gpu] render error: {e!r}\n{traceback.format_exc()}")
+                if self.sink_errors >= 120:
+                    self.log("[gpu] too many render errors in a row: GPU renderer off")
+                    self.sink = None
         if self.frames_left <= 0 or self.nframes % self.every:
             return
         self.frames_left -= 1

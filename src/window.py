@@ -448,6 +448,11 @@ class GameWindow:
         v = self.m.video
         if v.vesa_mode is None and v.mode != 0x13:
             return
+        g = getattr(self.ws, "gpu", None) if self.ws is not None else None
+        if g is not None and g.flush():          # a draw list held back by the 60 fps cap
+            from widescreen import V_PITCH, V_H
+            if g.image_view == (self.m.r32(V_PITCH), self.m.r32(V_H)) and self.ws.big is not None:
+                self.ws.big = g.image
         off = v.bank * 0x10000
         v.vram[off:off + 0x10000] = self.m.read(0xA0000, 0x10000)
         if v.vesa_mode is not None:
@@ -467,6 +472,7 @@ class GameWindow:
             import numpy as np
             # nothing changed since the last present: keep the picture (composing is costly)
             key = (pixels if v.vesa_mode is None else bytes(v.vram[:640 * 480]), self.ws.copies,
+                   g.frames if g is not None else 0,
                    self.ws.cursor_canvas, self.ws.active, self.story_on,
                    self.story.state()["points"] if self.story_on else 0, len(self.story.menu()) if self.story_on else 0,
                    bytes(v.palette), self.window_size())
