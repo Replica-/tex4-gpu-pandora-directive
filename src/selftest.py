@@ -25,8 +25,9 @@ LOOK = [{"dur": 0.25, "motion": [-2, 0]}, {"dur": 0.05, "motion": [0, -1]}, {"du
         {"dur": 2.5, "moveto": [165, 99]}, {"dur": 0.2, "buttons": 1}, {"dur": 8}, {"shot": "d_looked"}]
 CLICK = [{"shot": "a_dialog"}, {"dur": 0.25, "motion": [-2, 0]}, {"dur": 0.05, "motion": [0, -1]}, {"dur": 0.3},
          {"shot": "a2_moved"}, {"dur": 0.25, "buttons": 1}, {"dur": 10}, {"shot": "b_room"},
-         {"dur": 0.1, "keys": [57]}, {"dur": 3.0}, {"shot": "c_move"}, {"dur": 2, "keys": [17]}, {"dur": 0.5},
-         {"shot": "d_walked"}]
+         {"dur": 0.1, "keys": [57]}, {"dur": 3.0}, {"shot": "c_move"},
+         {"winshot": os.path.join(SHOTS, "st_click_c_move_win.png")}, {"dur": 2, "keys": [17]}, {"dur": 0.5},
+         {"shot": "d_walked"}, {"winshot": os.path.join(SHOTS, "st_click_d_walked_win.png")}]
 
 
 def start(args, tag):
@@ -130,7 +131,9 @@ def main():
     # 2b. clicks and keys from a cold boot: click Yes, room loads, Space, walk
     sh = lambda n: os.path.join(SHOTS, f"st_click_{n}.png")
     clicked = not same_file(sh("a2_moved"), sh("b_room"))
-    walked = not same_file(sh("c_move"), sh("d_walked"))
+    # what the window shows: with the GPU renderer (default) the game's own 3D view in
+    # video memory stays blank, so its screenshots cannot show the walk
+    walked = not same_file(sh("c_move_win"), sh("d_walked_win"))
     why = stopped("click")
     ok = why == "probe script finished" and clicked and walked
     results.append(("click + walk from cold boot (live default mode)", ok,

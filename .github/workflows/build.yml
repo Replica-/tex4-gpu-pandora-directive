@@ -1,0 +1,69 @@
+# Builds Pandora.exe from source on Windows.
+# - every push / pull request: build, self-check, keep the zip as a build artifact
+# - a pushed tag v*: the same, then publish a GitHub release with the zip attached
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install packages
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Build Pandora.exe
+        shell: cmd
+        env:
+          PYTHON: python
+        run: call build_exe.cmd
+
+      - name: Self-check the EXE (no game needed)
+        shell: pwsh
+        run: |
+          $env:PANDORA_SMOKETEST = "1"
+          $env:PANDORA_RUN = "$env:RUNNER_TEMP\pandora_run"
+          $p = Start-Process -FilePath dist\Pandora\Pandora.exe -PassThru -Wait
+          Get-Content "$env:PANDORA_RUN\smoketest.txt"
+          if ($p.ExitCode -ne 0) { throw "self-check failed (exit code $($p.ExitCode))" }
+
+      - name: Package
+        shell: pwsh
+        run: |
+          if (Test-Path dist\Pandora\run) { Remove-Item -Recurse -Force dist\Pandora\run }
+          Copy-Item LICENSE.md, README.md dist\Pandora\
+          Compress-Archive -Path dist\Pandora -DestinationPath dist\Pandora-windows-x64.zip -CompressionLevel Optimal
+          "{0:N0} MB" -f ((Get-Item dist\Pandora-windows-x64.zip).Length / 1MB)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Pandora-windows-x64
+          path: dist/Pandora-windows-x64.zip
+          retention-days: 30
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$env:GITHUB_REF_NAME" dist\Pandora-windows-x64.zip `
+            --title "$env:GITHUB_REF_NAME - GPU renderer, widescreen, portable EXE" `
+            --notes-file .github/release-notes.md

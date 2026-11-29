@@ -147,9 +147,11 @@ def main():
     ap.add_argument("--render-scale", type=int, default=None, choices=[1, 2, 3],
                     help="render the 3D view at 2x/3x the game's resolution (widescreen only; ~30-35 fps turning at 2x); default 1")
     ap.add_argument("--gpu", type=int, default=None, choices=[0, 2, 3, 4],
-                    help="draw the 3D view on the GPU at 2x/3x/4x (widescreen only; the game renders at 1x)")
-    ap.add_argument("--gpu-only", action="store_true",
-                    help="with --gpu: skip the game's own polygon fillers (faster; the game's 3D buffer stays blank)")
+                    help="draw the 3D view on the GPU at 2x/3x/4x (widescreen only; the game renders at 1x); "
+                         "default 2 in the window, 0 = the game's own renderer")
+    ap.add_argument("--gpu-only", nargs="?", const="on", default=None, choices=["on", "off"],
+                    help="with --gpu: skip the game's own polygon fillers (faster; default on in the window); "
+                         "--gpu-only off keeps them running")
     ap.add_argument("--capture-every", type=int, default=4, metavar="K", help="with --capture-draws: every Kth frame")
     ap.add_argument("--capture-draws", type=int, default=0, metavar="N",
                     help="write N frames of the 3D draw list + software frame to run/draws (GPU renderer work)")
@@ -213,11 +215,19 @@ def main():
                 args.widescreen = player.meta.get("widescreen", "off")
     if args.widescreen is None:
         args.widescreen = "on"
+    scale_asked = args.render_scale is not None and args.render_scale > 1
     if args.render_scale is None:
         args.render_scale = player.meta.get("render_scale", 1) if (player and not args.fast_replay) else 1
+    exact_replay = bool(player and not args.fast_replay)
+    interactive = bool((args.window or args.record) and not exact_replay and not args.capture_draws)
     if args.gpu is None:
-        args.gpu = player.meta.get("gpu", 0) if (player and not args.fast_replay) else 0
-        args.gpu_only = args.gpu_only or bool(player and player.meta.get("gpu_only"))
+        # GPU renderer by default in the window, unless the game's own renderer was asked
+        # to scale; replays use what their recording used
+        args.gpu = player.meta.get("gpu", 0) if exact_replay else (2 if interactive and not scale_asked else 0)
+    if args.gpu_only is None:
+        args.gpu_only = bool(player.meta.get("gpu_only")) if exact_replay else interactive
+    else:
+        args.gpu_only = args.gpu_only == "on"
     if args.gpu and args.widescreen != "on":
         args.gpu = 0                   # the GPU pane lives in the widescreen compositor
     if args.gpu:
@@ -418,7 +428,14 @@ def main():
         nat = native.NativeRenderer(m, log, mode=args.native)
     if args.gpu:
         import gpu_live
-        ws.gpu = gpu_live.GpuView(m, log, scale=args.gpu, skip_soft=args.gpu_only)
+        try:
+            ws.gpu = gpu_live.GpuView(m, log, scale=args.gpu, skip_soft=args.gpu_only)
+        except Exception as e:               # no usable OpenGL 3.3: the game's own renderer
+            if exact_replay:
+                raise
+            log(f"[gpu] unavailable ({e!r}); using the game's own renderer")
+            print(f"GPU renderer unavailable ({e}); using the game's own renderer")
+            args.gpu, args.gpu_only = 0, False
     elif args.capture_draws:
         import draw_capture
         m.draw_capture = draw_capture.DrawCapture(m, log, frames=args.capture_draws, every=args.capture_every,

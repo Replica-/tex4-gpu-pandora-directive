@@ -5,9 +5,9 @@ logs, screenshots, recordings, the story overlay data, settings.json with the ga
 folder) goes to a "run" folder next to the EXE. The game folder is found (Steam, usual
 install places) or asked for once (see gamepath.py).
 
-Without arguments it starts the game window with the GPU renderer at 2x and the game's
-own polygon fillers off. Arguments are passed to run.py (Pandora.exe --help), e.g.
-  Pandora.exe --window --scale 1            the game's own renderer, no GPU
+Without arguments it starts the game window (GPU renderer at 2x with the game's own
+polygon fillers off: run.py's default). Arguments are passed to run.py (Pandora.exe --help), e.g.
+  Pandora.exe --window --scale 1 --gpu 0    the game's own renderer, no GPU
   Pandora.exe --game "E:\\Games\\TEX4"       use this game folder (saved for next time)
 """
 import os
@@ -21,11 +21,14 @@ def main():
     os.makedirs(run_dir, exist_ok=True)
     os.environ["PANDORA_RUN"] = run_dir
     os.environ.setdefault("NUMBA_CACHE_DIR", os.path.join(run_dir, "numba_cache"))
+    if os.environ.get("PANDORA_SMOKETEST"):      # CI self-check without the game
+        import smoketest
+        sys.exit(smoketest.main(run_dir))
     import faulthandler                # a native crash writes the Python stack here
     _fh = open(os.path.join(run_dir, "faulthandler.txt"), "w")
     faulthandler.enable(_fh)
     if len(sys.argv) == 1:
-        sys.argv += ["--window", "--scale", "1", "--gpu", "2", "--gpu-only"]
+        sys.argv += ["--window", "--scale", "1"]      # GPU renderer by default (run.py)
     try:
         import run
         run.main()

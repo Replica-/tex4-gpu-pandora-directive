@@ -21,7 +21,7 @@ included in this repository.
   draws is captured from its draw list (screen-space polygons, textures, painter's order)
   and rasterised with OpenGL at the chosen scale: perspective-correct texturing, no
   fixed-point wobble. The game's textures carry more detail than its 1× output shows.
-  `--gpu-only` also switches off the game's own polygon fillers, which makes it faster.
+  It is the default; the game's own polygon fillers are switched off, which makes it faster.
   Checked against the game's own frames in 55 of its 58 3D rooms.
 - **Widescreen 16:9.** The 3D view is rendered wider (Hor+, wider field of view), and the
   panel, verb bar and message box are laid out around it. Objects in the side strips can
@@ -59,12 +59,13 @@ Arguments are passed to `run.py`, e.g. `Pandora.exe --gpu 4 --gpu-only` or
 **From source** (Python 3.12, 64-bit):
 
 ```powershell
-pip install unicorn capstone numpy numba pygame moderngl sounddevice
-python src\run.py --window --scale 1 --gpu 2 --gpu-only
+pip install -r requirements.txt
+python src\run.py --window --scale 1
 ```
 
-`play.cmd` (the game's own renderer), `play-hd.cmd` (game renderer at 2×) and
-`play-gpu.cmd` (GPU renderer) start common setups.
+The GPU renderer (2×, game fillers off) is the default; `--gpu 0` uses the game's own
+renderer. `play.cmd` (default), `play-gpu.cmd` and `play-hd.cmd` (the game's own renderer
+at 2×) start common setups.
 
 ### Controls added by the wrapper
 
@@ -83,9 +84,10 @@ python src\run.py --window --scale 1 --gpu 2 --gpu-only
 
 | Option | |
 |---|---|
-| `--gpu 2/3/4` | GPU renderer at that scale (needs widescreen) |
-| `--gpu-only` | with `--gpu`: skip the game's own polygon fillers |
-| `--render-scale 2/3` | the game's own renderer at 2×/3× (slower; no GPU needed) |
+| `--gpu 2/3/4` | GPU renderer at that scale (default 2; needs widescreen) |
+| `--gpu 0` | the game's own renderer instead |
+| `--gpu-only off` | keep the game's own polygon fillers running too (by default the GPU draws everything) |
+| `--render-scale 2/3` | the game's own renderer at 2×/3× (slower; turns the GPU renderer off) |
 | `--widescreen off` | original 4:3 layout |
 | `--game DIR` | the game folder (saved for next time) |
 | `--record NAME` / `--replay NAME` | deterministic input recording and replay |
@@ -95,8 +97,12 @@ Set `PANDORA_GL=0` to present with the SDL renderer instead of OpenGL.
 
 ## Building the EXE
 
+GitHub Actions builds it from source on every push (the zip is kept as a build artifact
+of the run) and publishes a release for every tag `v*`
+([.github/workflows/build.yml](.github/workflows/build.yml)). To build it yourself:
+
 ```powershell
-pip install pyinstaller
+pip install -r requirements.txt
 .\build_exe.cmd
 ```
 
