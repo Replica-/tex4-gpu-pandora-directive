@@ -38,7 +38,8 @@ in vec2 uv;
 out vec2 v_uv;
 void main() {
     float w = max(z, 1e-4);
-    vec2 ndc = vec2(pos.x / view.x * 2.0 - 1.0, 1.0 - pos.y / view.y * 2.0);
+    // y down in the framebuffer too: row 0 of what is read back is the top row (no flip)
+    vec2 ndc = vec2(pos.x / view.x * 2.0 - 1.0, pos.y / view.y * 2.0 - 1.0);
     gl_Position = vec4(ndc * w, 0.0, w);
     v_uv = uv;
 }
@@ -213,6 +214,60 @@ class GpuRenderer:
             mode = "remap" if t == 11 else "flat" if t == 15 else bool(transp)
             yield rec, v[idx], t in SWAP_UV, mode, t == 11
 
+    def build(self, draws, textures, offset=0.5):
+        """The same primitives as primitives(), as one vertex array: -> (vertices [k,5]
+        float32 in draw order, [(tex ptr, vertex count, swap_uv, mode, remap)]). Polygon
+        vertices are decoded and fanned into triangles in bulk (one numpy pass a frame)."""
+        items = []          # (ptr, rec, n or None, sprite triangles or None, swap, mode, remap)
+        polys = []
+        for rec in draws:
+            t = rec["type"]
+            if rec["tex"] not in textures:
+                continue
+            if rec["site"] == "tilted" and t in (1, 2):
+                continue
+            if "sprite" in rec:
+                for _r, tri, swap, mode, remap in self._sprites(rec, offset):
+                    items.append((rec["tex"], None, tri, swap, mode, remap))
+                continue
+            n = rec["n"]
+            if n < 3 or not rec["verts"] or t == 12:
+                continue
+            transp = t in TRANSPARENT_TYPES or (t == 0 and rec["flags"] & 0x10)
+            mode = "remap" if t == 11 else "flat" if t == 15 else bool(transp)
+            polys.append(rec)
+            items.append((rec["tex"], n, rec if t in AFFINE_TYPES else None, t in SWAP_UV, mode, t == 11))
+        P = None
+        if polys:
+            ns = np.fromiter((r["n"] for r in polys), dtype=np.int64, count=len(polys))
+            raw = np.frombuffer(b"".join(r["verts"][:20 * r["n"]] for r in polys), dtype="<i4").reshape(-1, 5)
+            V = np.empty(raw.shape, dtype=np.float32)
+            V[:, 0:2] = raw[:, 0:2] / 4096.0 + offset
+            V[:, 2:5] = raw[:, 2:5] / 65536.0
+            starts = np.concatenate(([0], np.cumsum(ns)[:-1]))
+            ntri = ns - 2
+            tri_rec = np.repeat(np.arange(len(polys)), ntri)
+            first_tri = np.concatenate(([0], np.cumsum(ntri)[:-1]))
+            k = np.arange(int(ntri.sum())) - first_tri[tri_rec]
+            i0 = starts[tri_rec]
+            P = V[np.stack([i0, i0 + k + 1, i0 + k + 2], axis=1).ravel()]
+        pieces, out = [], []
+        pos = 0
+        for ptr, n, aff, swap, mode, remap in ((i[0], i[1], i[2], i[3], i[4], i[5]) for i in items):
+            if n is None:                      # sprite triangles
+                tri = aff
+            else:
+                tri = P[pos:pos + 3 * (n - 2)]
+                pos += 3 * (n - 2)
+                if aff is not None:            # AFFINE_TYPES (none at present)
+                    tri = tri.copy()
+                    tri[:, 2] = 1.0
+            pieces.append(tri)
+            out.append((ptr, len(tri), swap, mode, remap))
+        if not pieces:
+            return None, []
+        return np.concatenate(pieces), out
+
     def _sprites(self, rec, offset):
         sp = rec["sprite"]
         sx, sy, ox, oy = struct.unpack_from("<iiii", sp["cam"], 0)
@@ -248,10 +303,12 @@ class GpuRenderer:
         if tris:
             yield rec, np.concatenate(tris), False, mode == "transp", mode == "remap"
 
-    def render(self, draws, textures, view_w, view_h, scale=1, clear=0, offset=0.5, palette=None):
+    def render(self, draws, textures, view_w, view_h, scale=1, clear=0, offset=0.5, palette=None,
+               want_index=True):
         """draws: records from draw_capture; textures: ptr -> (w, h, bytes).
         Returns a (view_h*scale, view_w*scale) uint8 array of palette indices. With a palette
-        (768 bytes, VGA DAC) self.last_rgb is the colour image (filtered textures)."""
+        (768 bytes, VGA DAC) self.last_rgb is the colour image (filtered textures); then
+        want_index=False skips reading the index image back (returns None)."""
         W, H = int(view_w * scale), int(view_h * scale)
         fbo = self._target(W, H)
         fbo.use()
@@ -268,30 +325,55 @@ class GpuRenderer:
             r, g, b = (pal_rgb[clear] / 255.0).tolist()
             self.clear_prog_colour(fbo, W, H, clear, (r, g, b))
         self.prog["view"].value = (float(view_w), float(view_h))
-        prims = list(self.primitives(draws, textures, offset))
+        verts, prims = self.build(draws, textures, offset)
         if not prims:
-            return self._finish(fbo, W, H, palette is not None)
-        data = np.concatenate([p[1] for p in prims]).astype(np.float32).tobytes()
+            return self._finish(fbo, W, H, palette is not None, want_index)
+        data = verts.tobytes()
         if len(data) > self.vbo.size:
             self.vbo.orphan(len(data) * 2)
         self.vbo.write(data)
+        # merge runs of draws with the same state (consecutive: the painter's order stays)
+        runs = []
+        for ptr, cnt, swap, transp, remap in prims:
+            st = (ptr, swap, transp, remap)
+            if runs and not remap and runs[-1][0] == st:
+                runs[-1][1] += cnt
+            else:
+                runs.append([st, cnt])
+        prog = self.prog
+        u_tex, u_ctex, u_filt, u_tsize = prog["tex"], prog["ctex"], prog["filtered"], prog["tsize"]
+        u_swap, u_transp, u_solid, u_remap = prog["swap_uv"], prog["transparent"], prog["solid"], prog["remap"]
+        u_tex.value, u_ctex.value = 0, 2
+        cur = {}
+        def setu(name, u, v):
+            if cur.get(name) != v:
+                u.value = v
+                cur[name] = v
+        frame_tex = {}                  # ptr -> (texture, ctexture or None, w, h): once a frame
         first = 0
-        for rec, tri, swap, transp, remap in prims:
-            cnt = len(tri)
-            tw, th, px = textures[rec["tex"]]
-            t = self.texture(rec["tex"], tw, th, px)
-            t.use(0)
-            self.prog["tex"].value = 0
+        for (ptr, swap, transp, remap), cnt in runs:
+            ft = frame_tex.get(ptr)
+            if ft is None:
+                tw, th, px = textures[ptr]
+                t = self.texture(ptr, tw, th, px)
+                ft = frame_tex[ptr] = [t, None, tw, th, self.last_key, self.last_pixels]
+            t, ct, tw, th = ft[0], ft[1], ft[2], ft[3]
+            if cur.get("t") is not t:
+                t.use(0)
+                cur["t"] = t
             filt = bool(self.filtered and pal_rgb is not None and not remap and transp != "flat")
             if filt:
-                self.ctexture(self.last_key, tw, th, self.last_pixels, pal_rgb, pal_key).use(2)
-                self.prog["ctex"].value = 2
-            self.prog["filtered"].value = filt
-            self.prog["tsize"].value = (tw, th)
-            self.prog["swap_uv"].value = swap
-            self.prog["transparent"].value = transp is True
-            self.prog["solid"].value = transp == "flat"
-            self.prog["remap"].value = remap
+                if ct is None:
+                    ct = ft[1] = self.ctexture(ft[4], tw, th, ft[5], pal_rgb, pal_key)
+                if cur.get("ct") is not ct:
+                    ct.use(2)
+                    cur["ct"] = ct
+            setu("filt", u_filt, filt)
+            setu("tsize", u_tsize, (tw, th))
+            setu("swap", u_swap, swap)
+            setu("transp", u_transp, transp is True)
+            setu("solid", u_solid, transp == "flat")
+            setu("remap", u_remap, remap)
             if remap:
                 if self.screen is None or self.screen.size != (W, H):
                     self.screen = ctx.texture((W, H), 1, dtype="u1")
@@ -304,8 +386,8 @@ class GpuRenderer:
             self.vao.render(moderngl.TRIANGLES, vertices=cnt, first=first)
             first += cnt
         self.stats["frames"] += 1
-        self.stats["draws"] += len(prims)
-        return self._finish(fbo, W, H, palette is not None)
+        self.stats["draws"] += len(runs)
+        return self._finish(fbo, W, H, palette is not None, want_index)
 
     def clear_prog_colour(self, fbo, W, H, index, rgb):
         """Clear both attachments: the index one to index, the colour one to rgb (a single
@@ -318,14 +400,17 @@ class GpuRenderer:
         self._clear_fbo.clear(*rgb, 1.0)
         fbo.use()
 
-    def _finish(self, fbo, W, H, colour):
+    def _finish(self, fbo, W, H, colour, want_index=True):
+        """Read the images back (rows already top-down: the vertex shader renders y down)."""
         if colour:
-            raw = fbo.read(components=3, attachment=1, dtype="f1")
-            self.last_rgb = np.frombuffer(raw, dtype=np.uint8).reshape(H, W, 3)[::-1].copy()
+            buf = bytearray(W * H * 3)
+            fbo.read_into(buf, components=3, attachment=1, dtype="f1")
+            self.last_rgb = np.frombuffer(buf, dtype=np.uint8).reshape(H, W, 3)
         else:
             self.last_rgb = None
-        return self.read(fbo, W, H)
+        return self.read(fbo, W, H) if (want_index or not colour) else None
 
     def read(self, fbo, W, H):
-        raw = fbo.read(components=1, dtype="u1")
-        return np.frombuffer(raw, dtype=np.uint8).reshape(H, W)[::-1].copy()
+        buf = bytearray(W * H)
+        fbo.read_into(buf, components=1, dtype="u1")
+        return np.frombuffer(buf, dtype=np.uint8).reshape(H, W)

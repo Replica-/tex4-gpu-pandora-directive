@@ -23,7 +23,7 @@ from session import Recorder, Player
 RUN_DIR = os.environ.get("PANDORA_RUN") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "run")
 REC_DIR = os.path.join(RUN_DIR, "recordings")
 
-DEFAULT_PATCHES = ("mouse60", "animpace")
+DEFAULT_PATCHES = ("mouse60", "animpace", "cursorhide", "nativexform")
 
 PSP_SEG = 0x1000
 ENV_SEG = 0x1010

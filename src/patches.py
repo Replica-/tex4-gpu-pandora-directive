@@ -34,7 +34,72 @@ PATCHES = {
         "edits": [(1, 0x5A757, bytes.fromhex("ff5618"), bytes.fromhex("cde690"))],
         "install": lambda m, log: AnimPace(m),
     },
+    # Before drawing, the game hides the mouse cursor through obj1+0x42B10: it raises the
+    # hide counter [0x2C015F], then spins until the mouse interrupt (60 Hz) has taken the
+    # cursor off the screen and cleared [0x2C0160] - up to 16 ms of busy-waiting, many
+    # times a second in interactive mode. Do the interrupt's hide on the spot instead:
+    # refresh the saved background if the interrupt would (0x242D0E / 0x242C5F), restore
+    # the screen under the cursor and clear the flag (0x23FE15), and put the SVGA bank
+    # back, as the game's own immediate hide (obj1+0x42B2F) does.
+    "cursorhide": {
+        "desc": "hide the mouse cursor at once instead of waiting for the mouse interrupt",
+        "edits": [],
+        "install": lambda m, log: install_cursor_hide(m),
+    },
+    # The per-frame vertex transform (obj1+0x6BDE0 level view, 0x6BE9F tilted), ~14% of
+    # the emulated instructions in a room, done natively (bit-exact; see native_xform.py).
+    "nativexform": {
+        "desc": "vertex transform runs natively (bit-exact)",
+        "edits": [],
+        "install": lambda m, log: __import__("native_xform").NativeTransform(m, log),
+    },
 }
+
+CURSOR_HIDE_STUB = 0x440          # offset in machine.STUB_BASE (widescreen uses 0x400..0x42F)
+
+
+def install_cursor_hide(m):
+    import struct
+    from machine import STUB_BASE
+    obj1 = m.obj_load[1]
+    site = obj1 + 0x42B10
+    orig = bytes.fromhex("9cfafe055f012c00")             # pushfd; cli; inc byte [0x2C015F]
+    cur = m.read(site, 8)
+    stub = STUB_BASE + CURSOR_HIDE_STUB
+    jmp = bytes([0xE9]) + struct.pack("<i", stub - (site + 5))
+    if cur[:5] == jmp:
+        return                                           # already installed
+    if cur != orig:
+        raise SystemExit(f"patch cursorhide: bytes at obj1+0x42B10 are {cur.hex()} not {orig.hex()}")
+    code = bytearray()
+
+    def call(target):
+        code.extend(b"\xE8" + struct.pack("<i", target - (stub + len(code) + 5)))
+    code += bytes.fromhex("9c fa")                       # pushfd; cli
+    code += bytes.fromhex("fe05 5f012c00")               # inc byte [0x2C015F]
+    code += bytes.fromhex("803d 60012c00 00")            # cmp byte [0x2C0160], 0
+    je_done = len(code)
+    code += bytes.fromhex("74 00")                       # je done (patched below)
+    code += bytes.fromhex("60")                          # pushad
+    code += bytes.fromhex("660fb605 286d2c00")           # movzx ax, byte [0x2C6D28]  (current bank)
+    code += bytes.fromhex("66a3 6e7b2e00")               # mov [0x2E7B6E], ax
+    call(obj1 + 0x42D0E)                                 # background under the cursor stale?
+    code += bytes.fromhex("85c0")                        # test eax, eax
+    je_skip = len(code)
+    code += bytes.fromhex("74 00")
+    code += bytes.fromhex("b8 8c632e00")                 # mov eax, 0x2E638C
+    call(obj1 + 0x42C5F)                                 # refresh it from the back buffer
+    code[je_skip + 1] = len(code) - (je_skip + 2)
+    call(obj1 + 0x3FE15)                                 # restore the screen; [0x2C0160] = 0
+    code += bytes.fromhex("0fb61d 286d2c00")             # movzx ebx, byte [0x2C6D28]
+    code += bytes.fromhex("663b1d 6e7b2e00")             # cmp bx, [0x2E7B6E]
+    code += bytes.fromhex("74 05")                       # je +5
+    call(obj1 + 0x42CF7)                                 # bank back
+    code += bytes.fromhex("61")                          # popad
+    code[je_done + 1] = len(code) - (je_done + 2)
+    code += bytes.fromhex("9d c3")                       # popfd; ret
+    m.write_code_safe(stub, bytes(code))
+    m.write_code_safe(site, jmp)
 
 ANIM_FPS = 12.0
 
