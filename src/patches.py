@@ -61,6 +61,27 @@ PATCHES = {
         "edits": [],
         "install": lambda m, log: __import__("native_faces").NativeFaces(m, log),
     },
+    # The per-frame draw-list build (obj1+0x6DDCC: BSP walk, depth-sorted leaves), ~16%
+    # of the emulated instructions in a room (bit-exact; see native_drawlist.py).
+    "nativedrawlist": {
+        "desc": "draw-list build (BSP walk) runs natively (bit-exact)",
+        "edits": [],
+        "install": lambda m, log: __import__("native_drawlist").NativeDrawList(m, log),
+    },
+    # The clip stage's screen-edge outcodes (obj1+0x6D4C0), ~20%: faces wholly inside or
+    # outside the view natively; clipping and sprites stay with the game's code.
+    "nativeclip": {
+        "desc": "clip-stage outcode test runs natively (bit-exact)",
+        "edits": [],
+        "install": lambda m, log: __import__("native_clip").NativeClip(m, log),
+    },
+    # The face test of the "what is under the cursor" search (obj1+0x5A45D), ~16%:
+    # every frame, every face of the draw list against the cursor point.
+    "nativepick": {
+        "desc": "cursor hotspot face test runs natively (bit-exact)",
+        "edits": [],
+        "install": lambda m, log: __import__("native_pick").NativePick(m, log),
+    },
 }
 
 CURSOR_HIDE_STUB = 0x440          # offset in machine.STUB_BASE (widescreen uses 0x400..0x42F)
