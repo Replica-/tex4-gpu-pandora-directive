@@ -63,9 +63,17 @@ class GameWindow:
         self.look_sens = 2.5        # mouse-look sensitivity in movement mode (Shift+F7 / Shift+F8)
         self.auto_move = True       # W/A/S/D switch to movement mode and back (F6 toggles)
         self.move_down = set()
-        self.auto_entered = False
         self.move_released_at = None
-        self.timed_scans = []       # (time, scancode) releases to send later
+        self.auto_moving = False    # automatic switching: movement mode wanted
+        self.auto_in = False        # ... and where our Space taps have put the game
+        self.space_stage = None     # "down" / "up" while a tap is under way
+        self.space_mark = None      # time of its last step
+        self.last_move_scan = None  # time a movement key change was last sent
+        self.held_scans = []        # movement keys waiting for the switch
+        self.space_verify = None    # (time, movement expected) a tap's result is checked at
+        self.space_fails = 0        # taps in a row that did not switch
+        self.space_last = -99.0     # time of our last tap
+        self.auto_suppressed = False  # gave up switching until the movement keys are released
         self.held = set()
         self.frac = [0.0, 0.0]
         self.slide_button = False
@@ -313,9 +321,33 @@ class GameWindow:
     def _scan(self, code):
         self.scan_queue.append(code)
         self.new_scans.append(code)   # read and cleared by the recorder
+        if os.environ.get("PANDORA_MODE_LOG"):
+            self.m.log(f"[mode] t={time.perf_counter():.3f} scancode 0x{code:02X} queued")
+
+    def _mode_log(self):
+        """Debug (PANDORA_MODE_LOG=1): timeline of the cursor flag and camera motion."""
+        m = self.m
+        st = (m.r8(self.INTERACTIVE_FLAG), m.r32(0x2D16C9), m.r32(0x2D16CD), m.r32(0x2D1705))
+        last = getattr(self, "_ml_last", None)
+        now = time.perf_counter()
+        mv = bool(m.r8(0x2E08B4) & 1)      # the game's movement-mode bit (lags, never blinks)
+        if mv != getattr(self, "_ml_mv", None):
+            m.log(f"[mode] t={now:.3f} movement handler {'set' if mv else 'clear'}")
+            self._ml_mv = mv
+        if last is not None:
+            moving = st[1:] != last[1:]
+            if st[0] != last[0]:
+                m.log(f"[mode] t={now:.3f} cursor flag {st[0]}")
+            if moving != getattr(self, "_ml_moving", False):
+                m.log(f"[mode] t={now:.3f} camera {'moving' if moving else 'still'}")
+                self._ml_moving = moving
+        self._ml_last = st
 
     def pump(self):
         """Handle window events; update the mouse state the INT 33h handler reports."""
+        self._mode_sample()
+        if os.environ.get("PANDORA_MODE_LOG"):
+            self._mode_log()
         for e in pygame.event.get():
             if e.type == pygame.QUIT:
                 self.closed = True
@@ -378,74 +410,126 @@ class GameWindow:
                 if code is None:
                     continue
                 if e.key in self.MOVE_KEYS:
+                    if os.environ.get("PANDORA_MODE_LOG"):
+                        self.m.log(f"[mode] t={time.perf_counter():.3f} key {pygame.key.name(e.key)} "
+                                   f"{'down' if down else 'up'}")
                     if down:
                         self.move_down.add(e.key)
-                        if self.auto_move and not self.in_movement_mode():
-                            # Space alone first (the game ignores it while W is held),
-                            # then the movement key once the mode has switched.
-                            self.tap_space(True)
-                            self.auto_entered = True
+                        if self.auto_move and not self.auto_suppressed and (
+                                self.auto_moving or self.auto_in or self.space_stage or not self._game_moving()):
+                            self.auto_moving = True             # movement mode for this key
                     else:
                         self.move_down.discard(e.key)
                         if not self.move_down:
                             self.move_released_at = time.perf_counter()
-                    if self.timed_scans:              # keep order behind the pending Space tap
-                        t_last = self.timed_scans[-1][0]
-                        self.timed_scans.append((max(t_last, time.perf_counter() + 0.25) + 0.01,
-                                                 code | (0 if down else 0x80)))
+                            self.auto_suppressed = False
+                    if self._mode_busy():                       # behind the mode switch
+                        self.held_scans.append(code | (0 if down else 0x80))
                         continue
                 if e.key in EXTENDED:
                     self._scan(0xE0)
                 self._scan(code | (0 if down else 0x80))
+                if e.key in self.MOVE_KEYS:
+                    self.last_move_scan = self._mark()
         self._sync_cursor()
         if self.wasd:
             self._wasd_tick()
-        now_t = time.perf_counter()
-        while self.timed_scans and self.timed_scans[0][0] <= now_t:
-            self._scan(self.timed_scans.pop(0)[1])
-        # back to interactive mode shortly after the last movement key is released
-        if (self.auto_entered and not self.move_down and self.move_released_at
-                and time.perf_counter() - self.move_released_at > 0.3):
+        # back to interactive mode once the last movement key is released
+        if (self.auto_moving and not self.move_down and self.move_released_at
+                and time.perf_counter() - self.move_released_at >= self.BACK_DELAY):
             self.move_released_at = None
-            self.auto_entered = False
-            if self.in_movement_mode():
-                self.tap_space(False)                          # Space: back to interactive
+            self.auto_moving = False
+        self._mode_tick()
 
-    def tap_space(self, to_movement):
-        """Press Space and release it 100 ms later (the game checks keys that are held),
-        queued behind any pending tap. Remembers the mode asked for: the game's flag only
-        shows the switch some time later, and deciding from it meanwhile misfires
-        (a second key toggling straight back, or a key sent in the wrong mode)."""
+    # Automatic movement mode (F6): a movement key in interactive mode switches the game to
+    # movement mode with a Space tap; releasing the last one switches back. The switching
+    # does not read the game's mode while it works (every sign of it - the cursor flag, the
+    # hide counter - blinks at some point of a switch or a redraw): it counts its own taps.
+    # One tap at a time, each step STEP seconds (the game switches ~17 ms after the press;
+    # its main loop is not a usable clock: interactive mode polls the mouse many times a pass):
+    #   (STEP after the last movement-key change: with a movement key just released, a Space
+    #   can be undone) -> Space down -> STEP -> Space up -> STEP (a movement key coming with
+    #   the release is not seen as a move) -> the held movement keys go out.
+    # The game's mode (from its cursor: seen drawn within the last 0.3 s = interactive) is
+    # read to decide whether a key press needs the switch, and to check each tap: VERIFY s
+    # after it the cursor must show the new mode, else the count follows the game (Space
+    # does nothing on that screen; two such taps in a row stop the switching until the keys
+    # are released); for RESYNC s after a tap the count follows the game whenever they
+    # differ (a busy game - a voice line, a close-up - can take a Space a second late).
+    STEP = float(os.environ.get("PANDORA_SWITCH_STEP", 0.03))
+    BACK_DELAY = float(os.environ.get("PANDORA_BACK_DELAY", 0.0))
+
+    def _mode_sample(self):
+        """Once a pump: when the game's cursor was last seen drawn."""
+        if self.m.r8(self.INTERACTIVE_FLAG):
+            self._cursor_seen = time.perf_counter()
+
+    def _game_moving(self):
+        """The game's own mode as it shows: movement mode never draws the cursor."""
+        return time.perf_counter() - getattr(self, "_cursor_seen", 0.0) > 0.3
+
+    def _waited(self, mark):
+        return time.perf_counter() - mark >= self.STEP
+
+    def _mark(self):
+        return time.perf_counter()
+
+    def _mode_busy(self):
+        """True while movement keys must wait for a switch."""
+        return self.space_stage is not None or self.auto_moving != self.auto_in
+
+    VERIFY = 0.45            # s after a tap: the cursor must show the new mode by then
+    RESYNC = 1.5             # s after a tap: follow the game's mode if it differs from ours
+
+    def _mode_tick(self):
         now = time.perf_counter()
-        t = max(now, self.timed_scans[-1][0] + 0.15) if self.timed_scans else now
-        if t <= now:
-            self._scan(0x39)
-        else:
-            self.timed_scans.append((t, 0x39))
-        self.timed_scans.append((t + 0.1, 0xB9))
-        self.mode_request = (to_movement, t)
+        if self.space_verify is not None and now >= self.space_verify[0]:
+            expect = self.space_verify[1]
+            self.space_verify = None
+            if self._game_moving() != expect:     # the tap did not switch (Space does
+                self.auto_in = not expect         # nothing on this screen): resynchronise
+                self.space_fails += 1
+                if self.space_fails >= 2 and self.auto_moving:
+                    self.auto_moving = False      # give up until the keys are released
+                    self.auto_suppressed = True
+            else:
+                self.space_fails = 0
+        if self.space_stage == "down":
+            if self._waited(self.space_mark):
+                self._scan(0xB9)                         # Space up
+                self.space_stage, self.space_mark = "up", self._mark()
+            return
+        if self.space_stage == "up":
+            if not self._waited(self.space_mark):
+                return
+            self.space_stage = None
+        if (self.space_verify is None and now - self.space_last < self.RESYNC
+                and self._game_moving() != self.auto_in):
+            self.auto_in = self._game_moving()    # a busy game took one of our taps late
+        if self.auto_moving != self.auto_in:
+            if self.last_move_scan is not None and not self._waited(self.last_move_scan):
+                return                                   # the last key change first
+            self._scan(0x39)                             # Space down
+            self.space_stage, self.space_mark = "down", self._mark()
+            self.auto_in = not self.auto_in
+            self.space_verify = (now + self.VERIFY, self.auto_in)
+            self.space_last = now
+            return
+        if self.held_scans:
+            held, self.held_scans = self.held_scans, []
+            for code in held:
+                self._scan(code)
+            self.last_move_scan = self._mark()
 
     MOVE_KEYS = {pygame.K_w, pygame.K_a, pygame.K_s, pygame.K_d}
     # 0x2C015F (used before) is the cursor-hide counter: it is also 1 for a moment whenever
     # the game hides the cursor to draw. 0x2C0160 is 1 in interactive mode, 0 in movement.
     INTERACTIVE_FLAG = 0x2C0160
+    HIDE_COUNT = 0x2C015F
 
     def in_movement_mode(self):
-        """The mode we asked for with our last Space tap until the game shows it (or 1 s),
-        else the game's flag. The flag also drops to 0 for a moment while the game redraws
-        its cursor: only call it movement mode once it stayed 0 for 0.3 s."""
-        now = time.perf_counter()
-        flag = self.m.r8(self.INTERACTIVE_FLAG)
-        if flag:
-            self._last_interactive = now
-        game_move = now - getattr(self, "_last_interactive", 0.0) > 0.3
-        req = getattr(self, "mode_request", None)
-        if req is not None:
-            want, t = req
-            if now < t + 0.05 or (game_move != want and now - t < 1.0):
-                return want                     # sent (or about to be): not visible yet
-            self.mode_request = None
-        return game_move
+        """Movement mode: switched there by us (or on the way), else the game's own mode."""
+        return self.auto_moving or self.auto_in or self._game_moving()
 
     def present(self):
         v = self.m.video
