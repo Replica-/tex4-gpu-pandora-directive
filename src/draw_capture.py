@@ -36,6 +36,8 @@ SITES = (  # (obj1 offset, table, int vector, name)
 LOOP_ENDS = ((0x5A941, 0xE3), (0x5A9F2, 0xE4))   # xor ecx,ecx after the draw loop
 VB_PTR, PITCH, VIEW_W, VIEW_H, VIEW_Y, VIEW_X = 0x2D17C4, 0x2D3A74, 0x2D3A78, 0x2D3A7C, 0x2D3A80, 0x2D3A84
 TILTED = 0x2D1605
+_U4 = struct.Struct("<4I").unpack_from
+_U1 = struct.Struct("<I").unpack_from
 
 
 def texture_header(mem, tex):
@@ -84,13 +86,12 @@ class DrawCapture:
     def _on_call(self, m, site, table, name):
         mu = m.mu
         mem = m.mem
-        eax = mu.reg_read(X.UC_X86_REG_EAX)
-        esi = mu.reg_read(X.UC_X86_REG_ESI)
-        edi = mu.reg_read(X.UC_X86_REG_EDI)
-        n, verts, extra, tex = (int(v) for v in mem[esi:esi + 16].view(np.uint32))
-        rec = dict(site=name, type=eax, face=edi, flags=int(mem[edi + 8:edi + 12].view(np.uint32)[0]),
+        rr = mu.reg_read                    # (reg_read_batch is slower for three registers)
+        eax, esi, edi = rr(X.UC_X86_REG_EAX), rr(X.UC_X86_REG_ESI), rr(X.UC_X86_REG_EDI)
+        n, verts, extra, tex = _U4(m._mv, esi)
+        rec = dict(site=name, type=eax, face=edi, flags=_U1(m._mv, edi + 8)[0],
                    n=n, extra=extra, tex=tex,
-                   verts=mem[verts:verts + 20 * n].tobytes() if 0 < n <= 64 else b"")
+                   verts=m._mv[verts:verts + 20 * n].tobytes() if 0 < n <= 64 else b"")
         wrapper = name == "tilted" and eax in (1, 2)       # clips, then re-dispatches pieces
         if eax in (1, 2) and name == "level":
             # sprite list (obj1+0x6626C): cam = scale x/y, offset x/y (16.16), anchor A (x,
@@ -104,8 +105,8 @@ class DrawCapture:
         if not wrapper:
             self.frame.append(rec)
         if self.skip_soft and not wrapper:
-            mu.reg_write(X.UC_X86_REG_EIP, site + 7)        # the GPU draws it
-            return
+            return              # the GPU draws it: the NOPs after the INT lead to site + 7
+                                # (no EIP write: that makes Unicorn leave its translated block)
         # do the call: push the return address, jump to the target
         target = m.r32(table + 4 * eax)
         esp = (mu.reg_read(X.UC_X86_REG_ESP) - 4) & 0xFFFFFFFF

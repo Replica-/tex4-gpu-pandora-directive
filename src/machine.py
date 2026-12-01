@@ -21,6 +21,11 @@ LOW_MEM_SIZE = 0x110000          # conventional memory + video window + HMA, at 
 GDT_BASE = 0x00F00000            # GDT (8192 entries = 64 KiB)
 GDT_ENTRIES = 8192
 STUB_BASE = 0x00F10000           # ring-0 helper code (IRET into ring 3)
+
+_U16 = struct.Struct("<H").unpack_from
+_U32 = struct.Struct("<I").unpack_from
+_P16 = struct.Struct("<H").pack_into
+_P32 = struct.Struct("<I").pack_into
 IMAGE_BASE = 0x00200000          # LE objects are relocated here
 HEAP_BASE = 0x01000000           # DPMI extended-memory allocations
 HEAP_SIZE = 0x04000000           # 64 MiB
@@ -100,6 +105,8 @@ class Machine:
         skip = (-raw.ctypes.data) % PAGE                # page-align the host pointer
         self.mem = raw[skip:skip + total]
         self._mem_raw = raw                             # keep the allocation alive
+        self._mv = memoryview(self.mem)                 # fast scalar access (r32 etc.)
+        self._msize = total
         mu.mem_map_ptr(0, total, UC_PROT_ALL, self.mem.ctypes.data)
         mu.reg_write(X.UC_X86_REG_GDTR, (0, GDT_BASE, GDT_ENTRIES * 8 - 1, 0))
 
@@ -145,14 +152,55 @@ class Machine:
         return d.base
 
     # ---------------------------------------------------------------- memory helpers
-    def r8(self, a): return self.mu.mem_read(a, 1)[0]
-    def r16(self, a): return struct.unpack("<H", self.mu.mem_read(a, 2))[0]
-    def r32(self, a): return struct.unpack("<I", self.mu.mem_read(a, 4))[0]
-    def w8(self, a, v): self.mu.mem_write(a, bytes([v & 0xFF]))
-    def w16(self, a, v): self.mu.mem_write(a, struct.pack("<H", v & 0xFFFF))
-    def w32(self, a, v): self.mu.mem_write(a, struct.pack("<I", v & 0xFFFFFFFF))
-    def read(self, a, n): return bytes(self.mu.mem_read(a, n))
-    def write(self, a, data): self.mu.mem_write(a, bytes(data))
+    # Guest memory is self.mem (mapped into Unicorn by pointer): reads and writes go to the
+    # buffer directly (a Unicorn mem_read/mem_write call costs several microseconds; the
+    # trap handlers make hundreds of thousands a minute). Like a Unicorn host write, this
+    # does not drop compiled code: use write_code_safe for code. Addresses outside the
+    # buffer still go through Unicorn (which raises for unmapped memory).
+    def r8(self, a):
+        if 0 <= a < self._msize:
+            return self._mv[a]
+        return self.mu.mem_read(a, 1)[0]
+
+    def r16(self, a):
+        if 0 <= a <= self._msize - 2:
+            return _U16(self._mv, a)[0]
+        return struct.unpack("<H", self.mu.mem_read(a, 2))[0]
+
+    def r32(self, a):
+        if 0 <= a <= self._msize - 4:
+            return _U32(self._mv, a)[0]
+        return struct.unpack("<I", self.mu.mem_read(a, 4))[0]
+
+    def w8(self, a, v):
+        if 0 <= a < self._msize:
+            self._mv[a] = v & 0xFF
+        else:
+            self.mu.mem_write(a, bytes([v & 0xFF]))
+
+    def w16(self, a, v):
+        if 0 <= a <= self._msize - 2:
+            _P16(self._mv, a, v & 0xFFFF)
+        else:
+            self.mu.mem_write(a, struct.pack("<H", v & 0xFFFF))
+
+    def w32(self, a, v):
+        if 0 <= a <= self._msize - 4:
+            _P32(self._mv, a, v & 0xFFFFFFFF)
+        else:
+            self.mu.mem_write(a, struct.pack("<I", v & 0xFFFFFFFF))
+
+    def read(self, a, n):
+        if 0 <= a and a + n <= self._msize:
+            return bytes(self._mv[a:a + n])
+        return bytes(self.mu.mem_read(a, n))
+
+    def write(self, a, data):
+        data = bytes(data)
+        if 0 <= a and a + len(data) <= self._msize:
+            self._mv[a:a + len(data)] = data
+        else:
+            self.mu.mem_write(a, data)
 
     def write_code_safe(self, a, data):
         """Write memory that may hold (or have held) code: drop stale compiled blocks.
@@ -313,6 +361,25 @@ class Machine:
 
     # ---------------------------------------------------------------- hooks
     def _on_intr(self, uc, intno, _ud):
+        if intno >= 0x20:
+            # Not a CPU exception (those are 0..31): a software INT. Fast path for the
+            # handlers (the trap vectors fire hundreds of thousands of times a minute;
+            # reading EIP, CS and the instruction bytes through Unicorn cost ~15 us each).
+            h = self.int_handlers.get(intno)
+            if h is not None:
+                try:
+                    h(self)
+                    if self.sync_due is not None and self.sync_due():
+                        self.sync_stops += 1
+                        uc.emu_stop()
+                except StopEmulation as e:
+                    self.stop_reason = str(e)
+                    uc.emu_stop()
+                except Exception as e:
+                    import traceback
+                    self.stop_reason = f"handler error in INT 0x{intno:02X}: {e!r}\n" + traceback.format_exc()
+                    uc.emu_stop()
+                return
         eip = self.reg("eip")
         try:
             # EIP is relative to CS; drivers run in segments with a non-zero base

@@ -53,6 +53,14 @@ PATCHES = {
         "edits": [],
         "install": lambda m, log: __import__("native_xform").NativeTransform(m, log),
     },
+    # The face stage (obj1+0x6C008: projection, screen polygons, backface test), the next
+    # ~36%, done natively except faces that need near-plane clipping and sprites, which
+    # stay with the game's code (bit-exact; see native_faces.py).
+    "nativefaces": {
+        "desc": "face projection and backface test run natively (bit-exact)",
+        "edits": [],
+        "install": lambda m, log: __import__("native_faces").NativeFaces(m, log),
+    },
 }
 
 CURSOR_HIDE_STUB = 0x440          # offset in machine.STUB_BASE (widescreen uses 0x400..0x42F)
