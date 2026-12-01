@@ -31,7 +31,7 @@ included in this repository.
 - **Display options in the game's own menu.** Auxiliary Panel → Config → Preferences has a
   DISPLAY panel where the game's window-size and rendering-quality options were (those are
   fixed so the 3D view stays in the frame): resolution 2×/3×/4×, filtered or sharp
-  textures, smooth or sharp scaling, widescreen on/off. They are saved in
+  textures, smooth or sharp scaling, widescreen on/off, dynamic movement mode. They are saved in
   `run\settings.json`; widescreen takes effect at the next start.
 - **Window drawn on the GPU.** The frame is composed, scaled and letterboxed in a shader.
   F5 switches smooth or sharp scaling; Alt+Enter toggles fullscreen.
@@ -39,6 +39,12 @@ included in this repository.
   Windows MIDI mapper.
 - **Better controls.** W/A/S/D walk (switching to movement mode and back automatically),
   mouse-look with its own sensitivity, smoothed mouse.
+- **Dynamic movement mode** (on by default; Preferences → DISPLAY to turn it off). The
+  game stays in interactive mode with its cursor: W/A/S/D walk, **hold the right mouse
+  button** to look around (the cursor comes back where it was on release), and a quick
+  right-click still switches verbs as usual. While in movement mode (walking, or after
+  Space) the mouse looks around without the button. It only switches where the game
+  itself allows movement mode.
 - **Story overlay** (press F3 to hide or show it). Good-guy points and the path flags with
   the ending you would get now (`Path A:1, C:0 (Current B)`), in the top-right corner of
   the 3D view. Every dialogue answer gets a badge: A / B / C (pushes toward that path) and
@@ -57,6 +63,15 @@ included in this repository.
 | Movement mode, GPU 2× | Another room, GPU 2× |
 | ![Travel map](docs/screenshots/travel-map.jpg) | ![1x vs GPU 4x](docs/screenshots/detail-1x-vs-gpu-4x.jpg) |
 | Full-screen menus stay whole in widescreen | Game's own 1× (left) vs GPU 4× (right) |
+
+**Dynamic movement mode**
+
+| | |
+|---|---|
+| ![Interactive mode](docs/screenshots/dynamic-1-interactive.jpg) | ![Right button held](docs/screenshots/dynamic-2-right-button-look.jpg) |
+| Interactive mode, cursor on the room | Right button held: the mouse turns the view |
+| ![Released](docs/screenshots/dynamic-3-released.jpg) | ![Preferences](docs/screenshots/preferences-display.jpg) |
+| Released: interactive again, cursor where it was | The option in Config → Preferences |
 
 ## Running
 
@@ -84,9 +99,15 @@ at 2×) start common setups.
 
 | Key | |
 |---|---|
-| W / A / S / D | walk (movement mode is entered and left automatically; F6 toggles that) |
+| W / A / S / D | walk from interactive mode: movement mode is entered while a key is held and left when the last one is released (F6 toggles this when dynamic movement mode is off) |
+| right mouse button (hold) | look around from interactive mode; on release the game is back in interactive mode with the cursor where it was (dynamic movement mode) |
+| right mouse button (click) | the game's own right click (next verb) |
+| mouse in movement mode | looks around (turn and tilt), also while walking, no button needed |
 | Q / E | turn |
-| mouse | click the window to capture, Ctrl+F10 releases; F7/F8 cursor speed, Shift+F7/F8 mouse-look speed |
+| Space | the game's own switch between interactive and movement mode |
+| mouse | click the window to capture (the pointer stays inside it, so turning never stops at the screen edge), Ctrl+F10 releases |
+| F7 / F8 | cursor speed down / up |
+| Shift+F7 / Shift+F8 | mouse-look speed down / up |
 | Alt+Enter | fullscreen |
 | F5 | smooth / sharp scaling |
 | F9 | widescreen on / off |

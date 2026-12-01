@@ -486,6 +486,8 @@ def main():
         os.environ.setdefault("PANDORA_RUN", RUN_DIR)       # the window saves its options there
         win = GameWindow(m, scale=args.scale)
         win.smooth_filter = bool(saved.get("smooth", True))
+        win.dynamic_move = bool(saved.get("dynamic_move", True))
+        win._caption()
         m.window = win
         if recorder:
             win.set_status("RECORDING")

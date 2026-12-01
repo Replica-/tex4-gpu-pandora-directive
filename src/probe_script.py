@@ -201,6 +201,15 @@ class ProbeScript:
         if "peek" in st:                 # log 16-bit values at these addresses
             addrs = [int(a, 16) if isinstance(a, str) else a for a in st["peek"]]
             self.m.log("[peek] " + " ".join(f"{a:X}={self.m.r16(a)}" for a in addrs))
+        if "winattr" in st:              # set window attributes: {"dynamic_move": true}
+            for k, v in st["winattr"].items():
+                setattr(self.m.window, k, v)
+        if "mouselog" in st:             # log the driver's mouse state and the window's mode
+            mo, win = self.m.mouse, self.m.window
+            self.m.log(f"[mouse] {st['mouselog']} x={mo['x']} y={mo['y']} buttons={mo['buttons']} "
+                       f"presses={mo['presses']} cursor={self.m.r16(0x2C0167)},{self.m.r16(0x2C0169)} "
+                       f"interactive={self.m.r8(0x2C0160)} look={getattr(win, 'look_held', None)} "
+                       f"auto={getattr(win, 'auto_moving', None)}/{getattr(win, 'auto_in', None)}")
         if "setcur" in st:               # write the game's own cursor position (pixels)
             self.m.w16(0x2C0167, st["setcur"][0]); self.m.w16(0x2C0169, st["setcur"][1])
         if "setpos" in st:               # absolute cursor position in the driver's range

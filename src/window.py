@@ -74,6 +74,16 @@ class GameWindow:
         self.space_fails = 0        # taps in a row that did not switch
         self.space_last = -99.0     # time of our last tap
         self.auto_suppressed = False  # gave up switching until the movement keys are released
+        # Dynamic movement mode (option): the game stays in interactive mode; W/A/S/D walk
+        # (auto switching, as F6), a right button HELD switches to movement mode and the
+        # mouse looks around until it is released, a short right click stays the game's own
+        # right click (next verb). In movement mode (walking too) the mouse looks as always.
+        self.dynamic_move = True    # Preferences option, saved in run/settings.json
+        self.rmb_down_at = None     # right button down, not yet decided: click or hold
+        self.rmb_motion = [0, 0]    # motion while undecided (window pixels)
+        self.rmb_up_at = None       # a short click went out: release it at this time
+        self.look_held = False      # right button held: looking around
+        self.look_restore = None    # (driver x, y, canvas cursor, deadline) after a look
         self.held = set()
         self.frac = [0.0, 0.0]
         self.slide_button = False
@@ -81,8 +91,11 @@ class GameWindow:
         self._caption()
 
     def _caption(self):
-        mode = ("WASD walks (auto movement mode, F6)" if getattr(self, "auto_move", True) else "WASD (auto mode off, F6)") \
-            + (", Q/E turn" if self.wasd else "")
+        if getattr(self, "dynamic_move", False):
+            mode = "dynamic movement: WASD walks, hold right button to look"
+        else:
+            mode = ("WASD walks (auto movement mode, F6)" if getattr(self, "auto_move", True) else "WASD (auto mode off, F6)")
+        mode += ", Q/E turn" if self.wasd else ""
         grab = "Ctrl+F10 releases mouse" if self.grabbed else "click to capture mouse"
         filt = "smooth" if getattr(self, "smooth_filter", True) else "sharp"
         pygame.display.set_caption(f"Pandora Directive  |  {mode}  |  cursor x{self.sens:.2f} (F7/F8) look x{getattr(self, 'look_sens', 2.5):.2f} (Shift+F7/F8)  |  "
@@ -93,9 +106,16 @@ class GameWindow:
         self._caption()
 
     def _grab(self, on):
+        # Hide first, then grab: only then does SDL switch to relative mouse mode, where the
+        # (hidden) system pointer never stops at or leaves the window edges while turning.
+        # Grabbing first left it free to wander out of the window.
         self.grabbed = on
-        pygame.event.set_grab(on)
-        pygame.mouse.set_visible(not on)
+        if on:
+            pygame.mouse.set_visible(False)
+            pygame.event.set_grab(True)
+        else:
+            pygame.event.set_grab(False)
+            pygame.mouse.set_visible(True)
         self._caption()
 
     def _owns_cursor(self):
@@ -116,6 +136,9 @@ class GameWindow:
 
     def _move(self, dx, dy):
         """Relative motion in window pixels -> game pixels, keeping fractional remainders."""
+        if self.dynamic_move and self.look_held:
+            self._look(dx, dy)
+            return
         if self._owns_cursor():
             if self.cur is None:
                 self.cur = list(map(float, self.ws.game_to_canvas(self.m.r16(0x2C0167), self.m.r16(0x2C0169))))
@@ -140,6 +163,105 @@ class GameWindow:
         self.frac[0] -= ix; self.frac[1] -= iy
         if ix or iy:
             self.m.mouse["move"](ix, iy)
+
+    # ------------------------------------------------------------ dynamic movement mode
+    LOOK_HOLD = 0.2          # s the right button must stay down to look (shorter: a click)
+    LOOK_DRAG = 6            # window pixels of motion with it down that start a look at once
+    CLICK_LEN = 0.06         # s a short right click is held down for the game
+
+    def _look(self, dx, dy):
+        """Mouse-look while the right button is held: motion counters only (movement mode
+        turns and tilts by them), the driver's cursor position stays where it was."""
+        if not self.in_movement_mode():
+            return                  # not switched (yet, or this screen has no movement mode)
+        mouse = self.m.mouse
+        sw, sh = self._view_rect(640, 480).size
+        sw = sw * 640 // self.cw
+        w = mouse["maxx"] - mouse["minx"] + 1
+        h = mouse["maxy"] - mouse["miny"] + 1
+        self.frac[0] += dx * w / max(sw, 1) * self.look_sens
+        self.frac[1] += dy * h / max(sh, 1) * self.look_sens
+        ix, iy = int(self.frac[0]), int(self.frac[1])
+        self.frac[0] -= ix; self.frac[1] -= iy
+        mouse["mx"] += ix
+        mouse["my"] += iy * 2       # as the driver: 16 mickeys per 8 pixels vertically
+
+    def _rmb(self, down):
+        """Dynamic movement mode: the right button. Decided on release or after LOOK_HOLD."""
+        now = time.perf_counter()
+        if down:
+            if self.rmb_up_at is not None:       # the last click is still going out
+                self._button(2, False); self.rmb_up_at = None
+            self.rmb_down_at, self.rmb_motion = now, [0, 0]
+            return
+        if self.rmb_down_at is not None:         # released before it became a hold: a click
+            self.rmb_down_at = None
+            self._button(2, True)
+            self.rmb_up_at = now + self.CLICK_LEN
+        elif self.look_held:
+            self._look_end()
+
+    def _look_start(self):
+        self.rmb_down_at = None
+        self.look_held = True
+        self.frac = [0.0, 0.0]
+        mouse = self.m.mouse
+        if self.look_restore is None:            # where the cursor goes back to afterwards
+            self.look_restore = (mouse["x"], mouse["y"], list(self.cur) if self.cur else None, None)
+        self.move_released_at = None
+        if (not self.auto_suppressed and self._look_allowed() and (
+                self.auto_moving or self.auto_in or self.space_stage or not self._game_moving())):
+            self.auto_moving = True              # movement mode while the button is held
+
+    def _look_allowed(self):
+        """Widescreen knows when a 3D view is up: no switching on other screens."""
+        return self.ws is None or not self.ws.enabled or self.ws.layout() is not None
+
+    def _look_end(self):
+        self.look_held = False
+        if not self.move_down:
+            self.move_released_at = time.perf_counter()
+            self.auto_suppressed = False
+        if self.look_restore is not None:
+            x, y, cur, _ = self.look_restore
+            self.look_restore = (x, y, cur, time.perf_counter() + 2.0)
+
+    def _dynamic_tick(self):
+        now = time.perf_counter()
+        if self.rmb_up_at is not None and now >= self.rmb_up_at:
+            self._button(2, False)
+            self.rmb_up_at = None
+        if self.rmb_down_at is not None and now - self.rmb_down_at >= self.LOOK_HOLD:
+            self._look_start()
+        r = self.look_restore
+        if r is None or self.look_held or r[3] is None:
+            return
+        if now > r[3] or self.move_down:         # gave up, or walking on with the keys
+            self.look_restore = None
+            return
+        # back in interactive mode (the cursor drawn again after our last Space): put the
+        # cursor back where it was before the look
+        if (self.auto_moving or self.auto_in or self.space_stage is not None
+                or getattr(self, "_cursor_seen", 0.0) <= self.space_last):
+            return
+        x, y, cur, _ = r
+        mouse = self.m.mouse
+        mouse["x"] = mouse["fx"] = x
+        mouse["y"] = mouse["fy"] = y
+        mouse["mx"] = mouse["my"] = 0
+        if cur is not None and self._owns_cursor():
+            self.cur = list(cur)
+            self.ws.set_cursor(*self.cur)
+        self.look_restore = None
+
+    def _dynamic_cancel(self):
+        """Focus lost / option turned off: no button left down, no look left on."""
+        if self.rmb_up_at is not None or self.rmb_down_at is not None:
+            if self.rmb_up_at is not None:
+                self._button(2, False)
+            self.rmb_up_at = self.rmb_down_at = None
+        if self.look_held:
+            self._look_end()
 
     VIEW_KEYS = {pygame.K_F2, pygame.K_F3, pygame.K_F4}     # rendering quality hotkeys
     SIZE_KEYS = {getattr(pygame, f"K_{i}") for i in range(10)}   # movement-mode window size
@@ -255,6 +377,11 @@ class GameWindow:
 
     def _open_display(self, fullscreen=False):
         """640x480 logical surface scaled by the GPU (SDL renderer), letterboxed to 4:3."""
+        self._open_display_mode(fullscreen)
+        if getattr(self, "grabbed", False):
+            self._grab(True)                 # a new window: capture the mouse again
+
+    def _open_display_mode(self, fullscreen=False):
         if self._open_gl(fullscreen):
             return
         os.environ["SDL_RENDER_SCALE_QUALITY"] = "1" if self.smooth_filter else "0"
@@ -353,15 +480,26 @@ class GameWindow:
                 self.closed = True
             elif e.type == pygame.WINDOWFOCUSLOST:
                 self._release_all()
+                self._dynamic_cancel()
                 if self.grabbed:
                     self._grab(False)
             elif e.type == pygame.MOUSEMOTION:
-                if self.grabbed:
-                    self._move(*e.rel)
+                if not self.grabbed:
+                    continue
+                if self.rmb_down_at is not None:     # right button down: click or look?
+                    self.rmb_motion[0] += e.rel[0]; self.rmb_motion[1] += e.rel[1]
+                    if max(map(abs, self.rmb_motion)) >= self.LOOK_DRAG:
+                        self._look_start()
+                        self._move(*self.rmb_motion)
+                    continue
+                self._move(*e.rel)
             elif e.type in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP):
                 if not self.grabbed:
                     if e.type == pygame.MOUSEBUTTONDOWN:
                         self._grab(True)   # first click only captures the mouse
+                    continue
+                if e.button == 3 and (self.dynamic_move or self.rmb_down_at is not None or self.look_held):
+                    self._rmb(e.type == pygame.MOUSEBUTTONDOWN)
                     continue
                 bit = {1: 1, 3: 2, 2: 4}.get(e.button, 0)
                 if bit:
@@ -415,12 +553,12 @@ class GameWindow:
                                    f"{'down' if down else 'up'}")
                     if down:
                         self.move_down.add(e.key)
-                        if self.auto_move and not self.auto_suppressed and (
+                        if (self.auto_move or self.dynamic_move) and not self.auto_suppressed and (
                                 self.auto_moving or self.auto_in or self.space_stage or not self._game_moving()):
                             self.auto_moving = True             # movement mode for this key
                     else:
                         self.move_down.discard(e.key)
-                        if not self.move_down:
+                        if not self.move_down and not self.look_held:
                             self.move_released_at = time.perf_counter()
                             self.auto_suppressed = False
                     if self._mode_busy():                       # behind the mode switch
@@ -434,8 +572,10 @@ class GameWindow:
         self._sync_cursor()
         if self.wasd:
             self._wasd_tick()
-        # back to interactive mode once the last movement key is released
-        if (self.auto_moving and not self.move_down and self.move_released_at
+        self._dynamic_tick()
+        # back to interactive mode once the last movement key (and a looking right button)
+        # is released
+        if (self.auto_moving and not self.move_down and not self.look_held and self.move_released_at
                 and time.perf_counter() - self.move_released_at >= self.BACK_DELAY):
             self.move_released_at = None
             self.auto_moving = False
@@ -611,7 +751,9 @@ class GameWindow:
     OPTIONS = (("gpu_scale", "Resolution", ((2, "2x"), (3, "3x"), (4, "4x"))),
                ("gpu_filter", "Textures", ((True, "Filtered"), (False, "Sharp"))),
                ("smooth", "Scaling", ((True, "Smooth"), (False, "Sharp"))),
-               ("widescreen", "Widescreen", ((True, "On"), (False, "Off"))))
+               ("widescreen", "Widescreen", ((True, "On"), (False, "Off"))),
+               ("dynamic_move", "Dynamic movement mode", ((True, "On"), (False, "Off"))))
+    OPT_Y0, OPT_DY = 198, 29           # first row, row spacing (game pixels)
 
     def _settings_dir(self):
         return os.environ.get("PANDORA_RUN") or os.path.join(
@@ -625,6 +767,8 @@ class GameWindow:
             return g.r.filtered if g is not None else None
         if key == "smooth":
             return self.smooth_filter
+        if key == "dynamic_move":
+            return self.dynamic_move
         if key == "widescreen":
             import gamepath
             return gamepath.load_settings(self._settings_dir()).get(
@@ -635,9 +779,9 @@ class GameWindow:
         """[(key, value, label, (x0, y0, x1, y1) in game screen pixels)] for the buttons."""
         out = []
         for i, (key, _title, choices) in enumerate(self.OPTIONS):
-            y = 204 + 34 * i
+            y = self.OPT_Y0 + self.OPT_DY * i
             for j, (val, lab) in enumerate(choices):
-                x = 392 + 58 * j
+                x = (450 if key == "dynamic_move" else 392) + 58 * j   # a longer title
                 out.append((key, val, lab, (x, y, x + 52, y + 22)))
         return out
 
@@ -670,6 +814,11 @@ class GameWindow:
                 g.r.filtered = val
             elif key == "smooth":
                 self.smooth_filter = val
+            elif key == "dynamic_move":
+                self.dynamic_move = val
+                if not val:
+                    self._dynamic_cancel()
+                self._caption()
             elif key == "widescreen":
                 self._options_note = ("Widescreen changes at the next start."
                                       if val != self.ws.enabled else "")
@@ -702,7 +851,7 @@ class GameWindow:
         img = ft.render("DISPLAY (this wrapper)", True, light)
         surf.blit(img, (cx * k - img.get_width() // 2, cy * k))
         for i, (key, title, _choices) in enumerate(self.OPTIONS):
-            tx, ty = to_canvas(312, 208 + 34 * i)
+            tx, ty = to_canvas(312, self.OPT_Y0 + 4 + self.OPT_DY * i)
             surf.blit(fo.render(title + ":", True, light), (tx * k, ty * k))
         for key, val, lab, (x0, y0, x1, y1) in self._option_rects():
             sel = self._option_value(key) == val
