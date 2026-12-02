@@ -23,8 +23,12 @@ import numpy as np
 
 # material types whose texture is stored column-major (u = row, v = column)
 SWAP_UV = {3, 4, 7, 8, 16, 17}
-# material types drawn with texel 0 transparent (others: by face flag 0x10, see below)
-TRANSPARENT_TYPES = {4, 8}
+# material types drawn with texel 0 transparent (others: by face flag 0x10, see below).
+# Each is the transparent twin of an opaque filler: 4 of the walls (3), 8 of the
+# perspective-correct polygons (7), 17 of the floors / ceilings (16) - e.g. the rubbish
+# lying on the alley floor (room 11), drawn on the floor with its texel-0 background.
+# Faces of these types carry flag 0x10 too; 3 and 16 never do, even with texel 0 used.
+TRANSPARENT_TYPES = {4, 8, 17}
 # material types drawn without perspective (the game interpolates type 0 linearly; drawing
 # it perspective-correct is better and changes ~2% of pixels, so none are affine here)
 AFFINE_TYPES = set()
@@ -71,11 +75,21 @@ void main() {
     vec2 t = swap_uv ? v_uv.yx : v_uv;
     ivec2 c = clamp(ivec2(floor(t)), ivec2(0), tsize - 1);
     uint p = texelFetch(tex, c, 0).r;
+    if (transparent && filtered) {
+        // Coverage from the filtered, mipmapped texture (premultiplied alpha), blended:
+        // the outline of a cut-out moves smoothly with the view. Deciding by the nearest
+        // texel alone (as the game does) made the edges of detailed cut-outs shimmer.
+        vec4 f = texture(ctex, t / vec2(tsize));
+        if (f.a < 0.004) discard;
+        idx = p;                 // (integer image: never blended)
+        col = f;
+        return;
+    }
     if (transparent && p == 0u) discard;
     idx = p;
     if (filtered) {
         vec4 f = texture(ctex, t / vec2(tsize));
-        col = vec4(transparent ? f.rgb / max(f.a, 1e-3) : f.rgb, 1.0);
+        col = vec4(f.rgb, 1.0);
     } else {
         col = palc(p);
     }
@@ -369,6 +383,14 @@ class GpuRenderer:
                     ct.use(2)
                     cur["ct"] = ct
             setu("filt", u_filt, filt)
+            blend = filt and transp is True      # soft cut-out edges (premultiplied alpha)
+            if cur.get("blend") != blend:
+                if blend:
+                    ctx.enable(moderngl.BLEND)
+                    ctx.blend_func = moderngl.ONE, moderngl.ONE_MINUS_SRC_ALPHA
+                else:
+                    ctx.disable(moderngl.BLEND)
+                cur["blend"] = blend
             setu("tsize", u_tsize, (tw, th))
             setu("swap", u_swap, swap)
             setu("transp", u_transp, transp is True)
@@ -385,6 +407,7 @@ class GpuRenderer:
                 fbo.use()
             self.vao.render(moderngl.TRIANGLES, vertices=cnt, first=first)
             first += cnt
+        ctx.disable(moderngl.BLEND)
         self.stats["frames"] += 1
         self.stats["draws"] += len(runs)
         return self._finish(fbo, W, H, palette is not None, want_index)

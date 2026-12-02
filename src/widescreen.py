@@ -449,7 +449,58 @@ class Widescreen:
         c = np.zeros((CANVAS_H, CANVAS_W), dtype=np.uint8)
         if self.force_view:
             screen = self._hide_prefs(screen)
+        whole = self.cursor_mode()               # 640x480 screens: the game's cursor buffers
+        if whole:
+            screen = self._lift_cursor(screen)
         self._check_panel(screen)
+        c = self._compose(c, screen)
+        if whole:
+            self._drop_cursor(c)
+        return c
+
+    # The layout moves parts of the screen sideways by different amounts (the verb bar, the
+    # message box, the right column): a cursor drawn by the game across one of those edges
+    # came out in two pieces. So the cursor is taken off the screen first (the pixels the
+    # game saved under it put back) and drawn whole on the canvas afterwards.
+    def _lift_cursor(self, screen):
+        m = self.m
+        w, h = m.r16(self.CSR_W), m.r16(self.CSR_H)
+        if not (0 < w <= 64 and 0 < h <= 64 and w * h <= self.CSR_MAX):
+            return screen
+        x0, y0 = m.r16(self.CSR_X), m.r16(self.CSR_Y)
+        xa, ya = max(0, x0), max(0, y0)
+        xb, yb = min(640, x0 + w), min(480, y0 + h)
+        if xa >= xb or ya >= yb:
+            return screen
+        bg = m.mem[self.CSR_BG:self.CSR_BG + w * h].reshape(h, w)[ya - y0:yb - y0, xa - x0:xb - x0]
+        fg = m.mem[self.CSR_FG:self.CSR_FG + w * h].reshape(h, w)[ya - y0:yb - y0, xa - x0:xb - x0]
+        # only where the sprite is really on the screen now (the game may have drawn over it)
+        on = (fg != bg) & (screen[ya:yb, xa:xb] == fg)
+        if not on.any():
+            return screen
+        screen = screen.copy()
+        screen[ya:yb, xa:xb][on] = bg[on]
+        return screen
+
+    def _drop_cursor(self, c):
+        spr = self.cursor_sprite()
+        if spr is None:
+            return
+        (ox, oy), fg, mask = spr
+        if not mask.any():
+            return
+        if self.cursor_canvas is not None:
+            cx, cy = self.cursor_canvas
+        else:
+            cx, cy = self.game_to_canvas(self.m.r16(CUR_X), self.m.r16(CUR_Y))
+        x0, y0 = cx + ox, cy + oy
+        xa, ya = max(0, x0), max(0, y0)
+        xb, yb = min(c.shape[1], x0 + fg.shape[1]), min(c.shape[0], y0 + fg.shape[0])
+        if xa < xb and ya < yb:
+            sub = (slice(ya - y0, yb - y0), slice(xa - x0, xb - x0))
+            c[ya:yb, xa:xb][mask[sub]] = fg[sub][mask[sub]]
+
+    def _compose(self, c, screen):
         geom = self.layout()
         if geom != PANEL:
             c[:, EXTRA // 2:EXTRA // 2 + 640] = screen          # pillarbox
@@ -532,6 +583,10 @@ class Widescreen:
     CSR_BG, CSR_FG, CSR_MAX = 0x2E638C, 0x2E6C7C, 0x8F0
     CSR_W, CSR_H, CSR_Y, CSR_X = 0x2E7B4E, 0x2E7B64, 0x2E7B68, 0x2E7B6A
     CSR_SHOWN = 0x2C0160               # 1 in interactive mode (the cursor is drawn)
+    # Set by the window while its own switch to movement mode and back is under way: the
+    # game still draws its cursor for a few frames there, moving with the mouse (and on the
+    # way back at the wrong spot until the window puts it back), which looks like a glitch.
+    hide_cursor = False
 
     def cursor_sprite(self):
         """-> ((x, y) of the cursor rectangle relative to the cursor position, sprite pixels
@@ -548,7 +603,7 @@ class Widescreen:
         bg = m.mem[self.CSR_BG:self.CSR_BG + w * h].reshape(h, w)
         fg = m.mem[self.CSR_FG:self.CSR_FG + w * h].reshape(h, w)
         mask = fg != bg                    # all False: drawn without visible pixels
-        if hidden:
+        if hidden or self.hide_cursor:
             mask = np.zeros_like(mask)     # movement mode: no cursor on screen
         rx, ry = m.r16(self.CSR_X) - m.r16(CUR_X), m.r16(self.CSR_Y) - m.r16(CUR_Y)
         if -64 < rx <= 0 and -64 < ry <= 0:

@@ -18,7 +18,7 @@ Material types (level table 0x2D1625 / tilted table 0x2D166D):
   3 walls (column renderer; texture column-major)                         0x67990
   5, 6, 9, 10, 13, 14 perspective polygons (one divide per row)           0x690EC
   7 perspective-correct polygons, 8 the same with texel 0 transparent     0x66AA4 / 0x6705F
-  16, 17 floors / ceilings (column-major textures)                        0x69BAC / 0x6A167
+  16 floors / ceilings, 17 the same with texel 0 transparent (column-major) 0x69BAC / 0x6A167
   4, 11, 12, 15: other fillers (not seen in the rooms tested)
 """
 import os

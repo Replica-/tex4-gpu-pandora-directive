@@ -527,6 +527,10 @@ def main():
         script = ProbeScript(args.then, m, scan_source, shots_dir, args.tag)
         script.set_vips = set_vips
         script.go_realtime = go_realtime
+        if win is not None and not os.environ.get("PANDORA_STILL"):
+            # scripted keys and motion are not window input: "standing still" would take
+            # every scripted Space straight back to interactive mode
+            win.STILL = float("inf")
         script.go_fast = go_fast
         script.go_wallcount = go_wallcount
     if not deterministic and args.fast:

@@ -42,9 +42,10 @@ included in this repository.
 - **Dynamic movement mode** (on by default; Preferences → DISPLAY to turn it off). The
   game stays in interactive mode with its cursor: W/A/S/D walk, **hold the right mouse
   button** to look around (the cursor comes back where it was on release), and a quick
-  right-click still switches verbs as usual. While in movement mode (walking, or after
-  Space) the mouse looks around without the button. It only switches where the game
-  itself allows movement mode.
+  right-click still switches verbs as usual, Ctrl crouches. While in movement mode
+  (walking, or after Space) the mouse looks around without the button, and standing still
+  returns to interactive mode. The cursor comes back where it was and is hidden while the
+  game switches. It only switches where the game itself allows movement mode.
 - **Story overlay** (press F3 to hide or show it). Good-guy points and the path flags with
   the ending you would get now (`Path A:1, C:0 (Current B)`), in the top-right corner of
   the 3D view. Every dialogue answer gets a badge: A / B / C (pushes toward that path) and
@@ -102,7 +103,9 @@ at 2×) start common setups.
 | W / A / S / D | walk from interactive mode: movement mode is entered while a key is held and left when the last one is released (F6 toggles this when dynamic movement mode is off) |
 | right mouse button (hold) | look around from interactive mode; on release the game is back in interactive mode with the cursor where it was (dynamic movement mode) |
 | right mouse button (click) | the game's own right click (next verb) |
+| Ctrl (hold) | crouch (the game's own crouch, C); from interactive mode it switches to movement mode and back like W/A/S/D |
 | mouse in movement mode | looks around (turn and tilt), also while walking, no button needed |
+| standing still | in movement mode with no key, button or mouse motion for a moment, the game goes back to interactive mode by itself (dynamic movement mode) |
 | Q / E | turn |
 | Space | the game's own switch between interactive and movement mode |
 | mouse | click the window to capture (the pointer stays inside it, so turning never stops at the screen edge), Ctrl+F10 releases |

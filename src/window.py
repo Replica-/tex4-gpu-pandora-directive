@@ -83,7 +83,9 @@ class GameWindow:
         self.rmb_motion = [0, 0]    # motion while undecided (window pixels)
         self.rmb_up_at = None       # a short click went out: release it at this time
         self.look_held = False      # right button held: looking around
-        self.look_restore = None    # (driver x, y, canvas cursor, deadline) after a look
+        self.look_restore = None    # (driver x, y, canvas cursor, deadline): the cursor before
+                                    # our switch to movement mode, put back on the return
+        self.last_input = time.perf_counter()   # last key, button or mouse motion
         self.held = set()
         self.frac = [0.0, 0.0]
         self.slide_button = False
@@ -205,13 +207,24 @@ class GameWindow:
         self.rmb_down_at = None
         self.look_held = True
         self.frac = [0.0, 0.0]
-        mouse = self.m.mouse
-        if self.look_restore is None:            # where the cursor goes back to afterwards
-            self.look_restore = (mouse["x"], mouse["y"], list(self.cur) if self.cur else None, None)
         self.move_released_at = None
         if (not self.auto_suppressed and self._look_allowed() and (
                 self.auto_moving or self.auto_in or self.space_stage or not self._game_moving())):
+            self._save_cursor()
             self.auto_moving = True              # movement mode while the button is held
+
+    def _save_cursor(self):
+        """Our switch to movement mode (W/A/S/D or a held right button) is starting: note
+        where the interactive cursor is, to put it back when the game returns. A switch
+        that comes while the last return is still under way keeps the first position."""
+        if self.look_restore is not None:
+            x, y, cur, _ = self.look_restore
+            self.look_restore = (x, y, cur, None)
+            return
+        if self.auto_moving or self.auto_in:
+            return                               # already in (or on the way to) movement
+        mouse = self.m.mouse
+        self.look_restore = (mouse["x"], mouse["y"], list(self.cur) if self.cur else None, None)
 
     def _look_allowed(self):
         """Widescreen knows when a 3D view is up: no switching on other screens."""
@@ -222,9 +235,25 @@ class GameWindow:
         if not self.move_down:
             self.move_released_at = time.perf_counter()
             self.auto_suppressed = False
-        if self.look_restore is not None:
-            x, y, cur, _ = self.look_restore
-            self.look_restore = (x, y, cur, time.perf_counter() + 2.0)
+
+    # Standing still (dynamic movement mode): the game in its own movement mode (entered
+    # with Space, or left there) with no key, button or mouse motion for STILL seconds goes
+    # back to interactive mode, with the same Space tap as our own switching. Only with the
+    # game's movement-mode bit set and a 3D view up: a video or a conversation also hides
+    # the cursor, and a Space there would skip it.
+    STILL = float(os.environ.get("PANDORA_STILL", 0.8))
+    MOVE_BIT = 0x2E08B4                  # bit 0: the game's movement handler is on
+
+    def _still_check(self, now):
+        if (not self.dynamic_move or self.auto_moving or self.auto_in or self.space_stage is not None
+                or self.move_down or self.look_held or self.rmb_down_at is not None or self.held
+                or self.held_scans or self.auto_suppressed):
+            return
+        if now - getattr(self, "last_input", 0.0) < self.STILL or now - self.space_last < self.RESYNC:
+            return
+        if not (self.m.r8(self.MOVE_BIT) & 1 and self._game_moving() and self._look_allowed()):
+            return
+        self.auto_in = True       # count it as our movement mode: _mode_tick taps Space back
 
     def _dynamic_tick(self):
         now = time.perf_counter()
@@ -233,14 +262,24 @@ class GameWindow:
             self.rmb_up_at = None
         if self.rmb_down_at is not None and now - self.rmb_down_at >= self.LOOK_HOLD:
             self._look_start()
+        self._still_check(now)
+        if self.ws is not None:                  # no cursor in the view while we switch
+            self.ws.hide_cursor = bool(self.auto_moving or self.auto_in or self.space_stage is not None
+                                       or self.look_restore is not None)
         r = self.look_restore
-        if r is None or self.look_held or r[3] is None:
+        if r is None:
             return
-        if now > r[3] or self.move_down:         # gave up, or walking on with the keys
+        if self.auto_moving or self.look_held:   # still in movement mode: wait
+            if r[3] is not None:
+                self.look_restore = (*r[:3], None)
+            return
+        if r[3] is None:                         # the way back starts: give it 2 s
+            r = self.look_restore = (*r[:3], now + 2.0)
+        if now > r[3]:                           # the game did not come back: forget it
             self.look_restore = None
             return
         # back in interactive mode (the cursor drawn again after our last Space): put the
-        # cursor back where it was before the look
+        # cursor back where it was before movement mode
         if (self.auto_moving or self.auto_in or self.space_stage is not None
                 or getattr(self, "_cursor_seen", 0.0) <= self.space_last):
             return
@@ -443,6 +482,11 @@ class GameWindow:
         """Send key-up for every key the game may think is held (focus loss, Alt+F4)."""
         for code in (0x38, 0x1D, 0x2A, 0x36):     # Alt, Ctrl, Shifts
             self._scan(code | 0x80)
+        if self.CROUCH_KEYS & self.move_down:     # Ctrl held: stand up again
+            self.move_down -= self.CROUCH_KEYS
+            self._scan(self.CROUCH_SCAN | 0x80)
+            if not self.move_down and not self.look_held:
+                self.move_released_at = time.perf_counter()
         self.held.clear()
 
     def _scan(self, code):
@@ -476,6 +520,9 @@ class GameWindow:
         if os.environ.get("PANDORA_MODE_LOG"):
             self._mode_log()
         for e in pygame.event.get():
+            if e.type in (pygame.KEYDOWN, pygame.KEYUP, pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP) or (
+                    e.type == pygame.MOUSEMOTION and e.rel != (0, 0)):
+                self.last_input = time.perf_counter()     # for "standing still"
             if e.type == pygame.QUIT:
                 self.closed = True
             elif e.type == pygame.WINDOWFOCUSLOST:
@@ -545,6 +592,20 @@ class GameWindow:
                     (self.held.add if down else self.held.discard)(e.key)
                     continue
                 code = SCANCODES.get(e.key)
+                crouch = e.key in self.CROUCH_KEYS
+                if crouch:
+                    code = self.CROUCH_SCAN                     # Ctrl: the game's crouch key
+                    if down == (e.key in self.move_down):
+                        continue                                # repeat, or up without down
+                    if any(k in self.move_down for k in self.CROUCH_KEYS if k != e.key):
+                        (self.move_down.add if down else self.move_down.discard)(e.key)
+                        continue                                # the other Ctrl holds the crouch
+                    if down:
+                        self.rise = None
+                        self._stand_h = self.m.r32(self.EYE_HEIGHT)
+                    else:                                       # stand up before leaving
+                        self.rise = (time.perf_counter() + self.RISE_MAX,
+                                     getattr(self, "_stand_h", 0))
                 if code is None:
                     continue
                 if e.key in self.MOVE_KEYS:
@@ -555,6 +616,7 @@ class GameWindow:
                         self.move_down.add(e.key)
                         if (self.auto_move or self.dynamic_move) and not self.auto_suppressed and (
                                 self.auto_moving or self.auto_in or self.space_stage or not self._game_moving()):
+                            self._save_cursor()
                             self.auto_moving = True             # movement mode for this key
                     else:
                         self.move_down.discard(e.key)
@@ -564,7 +626,7 @@ class GameWindow:
                     if self._mode_busy():                       # behind the mode switch
                         self.held_scans.append(code | (0 if down else 0x80))
                         continue
-                if e.key in EXTENDED:
+                if e.key in EXTENDED and not crouch:
                     self._scan(0xE0)
                 self._scan(code | (0 if down else 0x80))
                 if e.key in self.MOVE_KEYS:
@@ -576,7 +638,8 @@ class GameWindow:
         # back to interactive mode once the last movement key (and a looking right button)
         # is released
         if (self.auto_moving and not self.move_down and not self.look_held and self.move_released_at
-                and time.perf_counter() - self.move_released_at >= self.BACK_DELAY):
+                and time.perf_counter() - self.move_released_at >= self.BACK_DELAY
+                and not self._rising()):
             self.move_released_at = None
             self.auto_moving = False
         self._mode_tick()
@@ -661,7 +724,26 @@ class GameWindow:
                 self._scan(code)
             self.last_move_scan = self._mark()
 
-    MOVE_KEYS = {pygame.K_w, pygame.K_a, pygame.K_s, pygame.K_d}
+    # Ctrl crouches: the game crouches while C is held in movement mode (eye height 360 ->
+    # 90 at 0x2D16D5, back on release; R raises it to 480). Sent as C, and like W/A/S/D it
+    # switches to movement mode from interactive mode and back on release.
+    CROUCH_KEYS = {pygame.K_LCTRL, pygame.K_RCTRL}
+    CROUCH_SCAN = 0x2E
+    EYE_HEIGHT = 0x2D16D5        # the camera's eye height (360 << 10 standing)
+    RISE_MAX = 1.5               # s at most to wait for standing up before leaving movement
+
+    def _rising(self):
+        """Ctrl just released: the game raises the view over a moment, and leaving movement
+        mode before it is up again would leave the view low. True while it is still rising."""
+        r = getattr(self, "rise", None)
+        if r is None:
+            return False
+        until, height = r
+        if time.perf_counter() > until or self.m.r32(self.EYE_HEIGHT) >= height:
+            self.rise = None
+            return False
+        return True
+    MOVE_KEYS = {pygame.K_w, pygame.K_a, pygame.K_s, pygame.K_d} | CROUCH_KEYS
     # 0x2C015F (used before) is the cursor-hide counter: it is also 1 for a moment whenever
     # the game hides the cursor to draw. 0x2C0160 is 1 in interactive mode, 0 in movement.
     INTERACTIVE_FLAG = 0x2C0160
@@ -700,7 +782,7 @@ class GameWindow:
             # nothing changed since the last present: keep the picture (composing is costly)
             key = (pixels if v.vesa_mode is None else bytes(v.vram[:640 * 480]), self.ws.copies,
                    g.frames if g is not None else 0,
-                   self.ws.cursor_canvas, self.ws.active, self.story_on,
+                   self.ws.cursor_canvas, self.ws.hide_cursor, self.ws.active, self.story_on,
                    self.story.state()["points"] if self.story_on else 0, len(self.story.menu()) if self.story_on else 0,
                    bytes(v.palette), self.window_size())
             if key == getattr(self, "_last_key", None):
