@@ -2,6 +2,12 @@ Play *Tex Murphy: The Pandora Directive* on Windows 10/11 without DOSBox, with t
 
 **You need your own copy of the game** (e.g. Steam). No game files are included.
 
+### New in v0.1.5
+- **Ctrl crouches** (the game's own crouch); from interactive mode it switches to movement mode and back, like W/A/S/D.
+- **Standing still** in movement mode goes back to interactive mode by itself (dynamic movement mode).
+- The cursor comes back where it was after movement mode, is hidden while the game switches, and is no longer drawn in two pieces at the edge of the verb bar and message box in widescreen.
+- GPU renderer: see-through floor objects (e.g. the rubbish in the alley) no longer have a black box around them, and see-through objects have soft outlines that don't shimmer while you move.
+
 ### New in v0.1.4
 - **Dynamic movement mode** (on by default; Config → Preferences to turn it off): the game stays in interactive mode, W/A/S/D walk, holding the right mouse button looks around, a quick right-click still switches verbs. In movement mode the mouse looks around without a button.
 - The captured mouse pointer stays inside the window, so turning never stops at the screen edge or loses the mouse.
